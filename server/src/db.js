@@ -180,6 +180,16 @@ const MIGRATIONS = [
     last_fail_at INTEGER, next_try_at INTEGER NOT NULL DEFAULT 0, event_at INTEGER, alerted_at INTEGER, last_alert_at INTEGER, alert_error TEXT
   );
   `,
+  // v6 — Campaigns: automatic reply detection, one row per watched mailbox (see campaigns/replies.js)
+  `
+  CREATE TABLE cmp_reply_checks (
+    connection_id TEXT PRIMARY KEY REFERENCES connections(id) ON DELETE CASCADE, address TEXT, since INTEGER NOT NULL, checked_at INTEGER,
+    failing_since INTEGER, fails INTEGER NOT NULL DEFAULT 0, error TEXT, alerted_at INTEGER
+  );
+  CREATE TABLE cmp_reply_seen (
+    connection_id TEXT NOT NULL REFERENCES connections(id) ON DELETE CASCADE, message_id TEXT NOT NULL, seen_at INTEGER NOT NULL, PRIMARY KEY (connection_id, message_id)
+  ) WITHOUT ROWID;
+  `,
 ];
 
 let db;

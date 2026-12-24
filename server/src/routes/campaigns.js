@@ -14,6 +14,7 @@ import { buildEmail, unfinishedText } from '../campaigns/render.js';
 import { sendMessage, tickCampaigns, dailyAllowance, sentLast24h, inSendWindow } from '../campaigns/engine.js';
 import { SENDER_CONNECTORS } from '../campaigns/senders.js';
 import { sendingProblem, problemsIn, postAlert, retrySoon } from '../campaigns/health.js';
+import { replyCheck, replyProblemsIn, checkMailbox, lookBack } from '../campaigns/replies.js';
 
 const r = Router();
 r.use(requireUser);
@@ -36,7 +37,7 @@ function serializeProduct(p, { full = false } = {}) {
   const s = productSettings(p);
   const sec = productSecrets(p);
   const out = { id: p.id, slug: p.slug, name: p.name, url: p.url, settings: s, createdAt: p.created_at, updatedAt: p.updated_at,
-    ready: readiness(p, s), problem: sendingProblem(p), allowanceToday: dailyAllowance(p, s), sentLast24h: sentLast24h(p.id), inSendWindow: inSendWindow(s) };
+    ready: readiness(p, s), problem: sendingProblem(p), replyCheck: replyCheck(p), allowanceToday: dailyAllowance(p, s), sentLast24h: sentLast24h(p.id), inSendWindow: inSendWindow(s) };
   if (full) out.endpoints = endpoints(p), out.hasResendSecret = !!sec.resendWebhookSecret, out.eventSecretHint = `${sec.eventSecret.slice(0, 4)}…`;
   return out;
 }
@@ -107,10 +108,11 @@ r.get('/overview', wrap(async (req, res) => {
   const suppressed = db().prepare('SELECT COUNT(*) n FROM cmp_suppressions WHERE workspace_id = ?').get(ws).n;
   const activeSeqs = db().prepare("SELECT COUNT(*) n FROM cmp_sequences WHERE workspace_id = ? AND status = 'active'").get(ws).n;
   res.json({ products, totals: { contacts, suppressed, activeSequences: activeSeqs }, stages: STAGES, bases: BASES, senders: db().prepare(`SELECT id, name, connector, status FROM connections WHERE workspace_id = ? AND connector IN (${SENDER_CONNECTORS.map(() => '?').join(',')}) ORDER BY name`).all(ws, ...SENDER_CONNECTORS),
-    alertConnections: db().prepare("SELECT id, name FROM connections WHERE workspace_id = ? AND connector = 'mattermost' ORDER BY name").all(ws) });
+    alertConnections: db().prepare("SELECT id, name FROM connections WHERE workspace_id = ? AND connector = 'mattermost' ORDER BY name").all(ws),
+    mailboxes: db().prepare("SELECT id, name, meta FROM connections WHERE workspace_id = ? AND connector = 'google' ORDER BY name").all(ws).map((c) => ({ id: c.id, name: c.name, account: j(c.meta, {}).account || null })) });
 }));
-// Small and cheap: the app polls this to show "cannot send" banners.
-r.get('/problems', wrap(async (req, res) => { const ws = W(req); read(req, ws); res.json({ problems: problemsIn(ws) }); }));
+// Small and cheap: the app polls this to show "cannot send" and "replies are not being checked" banners.
+r.get('/problems', wrap(async (req, res) => { const ws = W(req); read(req, ws); res.json({ problems: problemsIn(ws), replyProblems: replyProblemsIn(ws) }); }));
 
 // ---------- products ----------
 r.post('/products', wrap(async (req, res) => {
@@ -135,9 +137,12 @@ r.patch('/products/:id', wrap(async (req, res) => {
     const s = req.body.settings || {};
     if (s.senderConnectionId) { const c = db().prepare('SELECT connector FROM connections WHERE id = ? AND workspace_id = ?').get(s.senderConnectionId, p.workspace_id); if (!c || !SENDER_CONNECTORS.includes(c.connector)) throw new HttpError(400, 'Choose an AWS (SES), SMTP or Resend connection from this workspace'); }
     if (s.alertConnectionId && !db().prepare("SELECT 1 FROM connections WHERE id = ? AND workspace_id = ? AND connector = 'mattermost'").get(s.alertConnectionId, p.workspace_id)) throw new HttpError(400, 'Choose a Mattermost connection from this workspace for alerts');
+    if (s.replyConnectionId && !db().prepare("SELECT 1 FROM connections WHERE id = ? AND workspace_id = ? AND connector = 'google'").get(s.replyConnectionId, p.workspace_id)) throw new HttpError(400, 'Choose a Google connection from this workspace for the reply mailbox');
+    const mailboxBefore = productSettings(p).replyConnectionId;
     if (req.body.resendWebhookSecret !== undefined) setProductSecrets(p.id, { resendWebhookSecret: String(req.body.resendWebhookSecret || '').trim() });
     const u = updateProduct(p.id, req.body);
     retrySoon(p.id);
+    if (s.replyConnectionId && s.replyConnectionId !== mailboxBefore) lookBack(s.replyConnectionId);
     audit(req, 'campaign_product.updated', { workspaceId: p.workspace_id, targetType: 'cmp_product', targetId: p.id, meta: { keys: Object.keys(s) } });
     res.json({ product: serializeProduct(u, { full: true }) });
   } catch (e) { throw asHttp(e); }
@@ -148,6 +153,13 @@ r.post('/products/:id/test-alert', wrap(async (req, res) => {
   try { sent = await postAlert(p, `:bell: Test alert for **${p.name}**. ForxFlow will post here if its campaigns cannot send.`); } catch (e) { throw new HttpError(502, `Alert not delivered: ${e.message}`); }
   if (!sent) throw new HttpError(400, 'Choose a Mattermost connection and a channel, then save');
   res.json({ ok: true });
+}));
+r.post('/products/:id/check-replies', wrap(async (req, res) => {
+  const p = loadProduct(req, req.params.id, 'write');
+  const id = productSettings(p).replyConnectionId;
+  if (!id) throw new HttpError(400, 'Choose the mailbox that receives replies, then save');
+  if (!db().prepare("SELECT 1 FROM connections WHERE id = ? AND workspace_id = ? AND connector = 'google'").get(id, p.workspace_id)) throw new HttpError(400, 'The Google connection was removed. Choose another one');
+  try { const out = await checkMailbox(id); res.json({ ...out, address: replyCheck(p).address }); } catch (e) { throw new HttpError(502, `Could not read the mailbox: ${e.message}`); }
 }));
 r.post('/products/:id/rotate-secret', wrap(async (req, res) => {
   const p = loadProduct(req, req.params.id, 'write');

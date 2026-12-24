@@ -49,7 +49,7 @@ export function sendingProblem(product) {
     alert: h.alerted_at ? 'sent' : h.alert_error ? 'failed' : s.alertConnectionId ? 'pending' : 'not_set_up', alertError: h.alert_error || null };
 }
 
-const oneLine = (s, max) => String(s ?? '').replace(/[`\r\n]+/g, ' ').trim().slice(0, max);
+export const oneLine = (s, max) => String(s ?? '').replace(/[`\r\n]+/g, ' ').trim().slice(0, max);
 
 /** Post to the product's Mattermost alert channel. Returns false when no channel is set; throws when posting fails. */
 export async function postAlert(product, message) {

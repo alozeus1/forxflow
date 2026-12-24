@@ -71,6 +71,7 @@ export default function SequenceEditor() {
           <h2 className="h3">Stop sending when</h2>
           <label className="row small"><input type="checkbox" disabled={!canEdit} checked={seq.settings.stopOnConversion !== false} onChange={(e) => setSt({ stopOnConversion: e.target.checked })} /> they sign up, activate or pay</label>
           <label className="row small"><input type="checkbox" disabled={!canEdit} checked={seq.settings.stopOnReply !== false} onChange={(e) => setSt({ stopOnReply: e.target.checked })} /> they reply</label>
+          {product && seq.settings.stopOnReply !== false && !product.settings.replyConnectionId && <p className="hint" style={{ marginTop: 0 }}>No mailbox is being watched, so someone has to mark replies by hand. <Link to={`/app/campaigns/products/${product.id}?tab=settings`}>Choose a mailbox</Link></p>}
           <label className="row small"><input type="checkbox" disabled={!canEdit} checked={!!seq.settings.exitWhenLeavingAudience} onChange={(e) => setSt({ exitWhenLeavingAudience: e.target.checked })} /> they no longer fit the audience</label>
           <p className="hint">Unsubscribes, bounces and spam reports always stop everything.</p>
         </aside>

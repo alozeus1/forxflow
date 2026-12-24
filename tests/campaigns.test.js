@@ -385,3 +385,120 @@ test('outage: which failures affect everyone', async () => {
   const real = await deliver({ row: { connector: 'smtp' }, cred: { host: '127.0.0.1', port: 1, security: 'none' } }, s, { to: 'a@b.example', subject: 'x', text: 'x', messageId: 'm' }).then(() => null, (e) => e);
   assert.ok(real); assert.equal(isOutage(real, s), true, `${real.code} ${real.message}`);
 });
+
+// ---------------- automatic reply detection ----------------
+const googleSa = () => JSON.stringify({ client_email: 'svc@x.iam.gserviceaccount.com', private_key: crypto.generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs8', format: 'pem' }), token_uri: 'https://oauth2.googleapis.com/token' });
+const GMAIL = 'https://gmail.googleapis.com/gmail/v1/users/me';
+let mailNo = 0;
+/** Put a message in the pretend mailbox. */
+const arrive = (from, headers = {}, { at = Date.now(), ...rest } = {}) => { const m = { id: `gm${++mailNo}`, at, headers: { From: from, Subject: 'Re: Hello', ...headers }, ...rest }; (mock.state.mailbox ||= []).push(m); return m; };
+
+test('replies: a real answer stops follow-ups by itself; out-of-office and strangers do not', async () => {
+  const { checkReplies } = await import('../server/src/campaigns/replies.js');
+  const { getDb } = await import('../server/src/db.js');
+  const db = getDb();
+  Object.assign(config.providerOverrides, { [GMAIL]: `${mock.base}/gmail`, 'https://oauth2.googleapis.com/token': `${mock.base}/google/token` });
+  const resend = (await admin.post('/api/v1/connections', { workspaceId: team.id, connector: 'resend', name: 'Resend replies', data: { apiKey: 're_rep' } })).data.connection.id;
+  const mm = (await admin.post('/api/v1/connections', { workspaceId: team.id, connector: 'mattermost', name: 'MM replies', data: { serverUrl: `${mock.base}/mm`, accessToken: 'mm-token' } })).data.connection.id;
+  const box = (await admin.post('/api/v1/connections', { workspaceId: team.id, connector: 'google', name: 'Hello mailbox', data: { authMethod: 'serviceAccount', serviceAccountJson: googleSa(), impersonate: 'hello@reply.example' } })).data.connection.id;
+  const base = { senderConnectionId: resend, fromEmail: 'hello@reply.example', postalAddress: '1 Road', sendWindow: anyWindow, warmup: { enabled: false }, dailyLimit: 100 };
+  const mk = async (name) => (await C('/products', { name, url: 'https://reply.example', settings: base })).data.product;
+  const a = await mk('Reply A'); const b = await mk('Reply B');
+  const patch = (p, settings) => admin.patch(`/api/v1/campaigns/products/${p.id}`, { settings });
+  assert.equal((await patch(a, { replyConnectionId: resend })).status, 400, 'only a Google connection has a mailbox to watch');
+  assert.equal((await admin.post(`/api/v1/campaigns/products/${a.id}/check-replies`)).status, 400, 'nothing chosen yet');
+
+  const names = ['threaded', 'fresh', 'ooo', 'bounce', 'plus+test', 'both', 'silent', 'keep', 'archived'];
+  const people = names.map((x) => `${x}@people.example`);
+  for (const email of people) await C('/contacts', { email, productId: a.id, consentBasis: 'opt_in' });
+  await C('/contacts', { email: 'both@people.example', productId: b.id, consentBasis: 'opt_in' });
+  const steps = [{ subject: 'Hello', body: 'Hi' }, { subject: 'Following up', body: 'Hi again', delayHours: 48 }];
+  const seqOf = async (p, name, settings) => { const s = (await C('/sequences', { productId: p.id, name, steps, ...(settings ? { settings } : {}) })).data.sequence; await admin.post(`/api/v1/campaigns/sequences/${s.id}/status`, { status: 'active' }); return s; };
+  const sa = await seqOf(a, 'A'); const sb = await seqOf(b, 'B'); const news = await seqOf(a, 'Never stops', { trigger: 'audience', stopOnReply: false });
+  await C('/send-now', { ignoreWindow: true });
+  db.prepare("UPDATE cmp_messages SET provider_id = 'ses-0100-' || contact_id || '-' || product_id WHERE product_id IN (?,?)").run(a.id, b.id); // like SES, which reports the part before the @
+  const cid = (email) => db.prepare('SELECT id FROM cmp_contacts WHERE email = ? AND workspace_id = ?').get(email, team.id).id;
+  const ref = (email, p) => `<ses-0100-${cid(email)}-${p.id}@us-east-1.amazonses.com>`;
+  const status = (email, s) => { const e = db.prepare('SELECT status, stop_reason FROM cmp_enrollments WHERE contact_id = ? AND sequence_id = ?').get(cid(email), s.id); return e.status + (e.stop_reason ? `:${e.stop_reason}` : ''); };
+  const events = (email) => db.prepare("SELECT * FROM cmp_events WHERE contact_id = ? AND type = 'reply'").all(cid(email));
+
+  assert.equal((await patch(a, { replyConnectionId: box })).status, 200); await patch(b, { replyConnectionId: box });
+  await sleep(5);
+  arrive('Threaded <threaded@people.example>', { 'In-Reply-To': ref('threaded@people.example', a) });
+  arrive('Fresh@People.Example', { Subject: 'A question' });
+  arrive('ooo@people.example', { 'In-Reply-To': ref('ooo@people.example', a), 'Auto-Submitted': 'auto-replied', Subject: 'Out of office' });
+  arrive('Mail Delivery <mailer-daemon@people.example>', { 'Content-Type': 'multipart/report; report-type=delivery-status' });
+  arrive('plus@people.example', { References: `<other@x> ${ref('plus+test@people.example', a)}` });
+  arrive('both@people.example', { 'In-Reply-To': ref('both@people.example', b) });
+  arrive("'Silent' via Hello <hello@reply.example>", { 'X-Original-From': 'silent@people.example', Precedence: 'list' });
+  arrive('stranger@elsewhere.example', { 'In-Reply-To': ref('keep@people.example', a) });
+  arrive('archived@people.example', {}, { deleted: true });
+  mock.state.gmailPage = 4; // several pages
+  const contactsBefore = db.prepare('SELECT COUNT(*) n FROM cmp_contacts').get().n;
+  await checkReplies();
+
+  assert.equal(status('threaded@people.example', sa), 'stopped:replied');
+  assert.equal(status('fresh@people.example', sa), 'stopped:replied', 'a new email instead of pressing Reply counts too');
+  assert.equal(status('plus+test@people.example', sa), 'stopped:replied', 'answered without the +tag');
+  assert.equal(status('silent@people.example', sa), 'stopped:replied', 'a shared address run as a Google Group');
+  assert.equal(status('ooo@people.example', sa), 'active', 'out of office');
+  assert.equal(status('bounce@people.example', sa), 'active', 'delivery failure notice');
+  assert.equal(status('keep@people.example', sa), 'active', 'a stranger answering a forwarded email');
+  assert.equal(status('archived@people.example', sa), 'active', 'a message deleted meanwhile is skipped');
+  assert.equal(status('threaded@people.example', news), 'active', 'a sequence set to ignore replies');
+  assert.equal(status('both@people.example', sb), 'stopped:replied'); assert.equal(status('both@people.example', sa), 'active', 'an answer to one product leaves the other alone');
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM cmp_contacts').get().n, contactsBefore, 'nobody is added');
+  assert.equal(events('both@people.example')[0].message_id, db.prepare('SELECT id FROM cmp_messages WHERE provider_id = ?').get(ref('both@people.example', b).slice(1).split('@')[0]).id, 'credited to the email they answered');
+
+  await checkReplies(); await patch(a, { replyConnectionId: '' }); await patch(a, { replyConnectionId: box }); await checkReplies();
+  assert.equal(events('threaded@people.example').length, 1, 'counted once, also when the mailbox is read from the start again');
+  assert.equal((await admin.get(`/api/v1/campaigns/products/${a.id}`)).data.stats.replied, 4);
+  // Only headers were asked for, and no text or sender is kept.
+  const reads = mock.calls.filter((c) => /^\/gmail\/messages\/gm/.test(c.path));
+  assert.ok(reads.length && reads.every((c) => c.query.format === 'metadata' && !/snippet|body/.test(c.query.fields)));
+  assert.deepEqual(Object.keys(db.prepare('SELECT * FROM cmp_reply_seen').get()), ['connection_id', 'message_id', 'seen_at']);
+
+  // Marked by hand first: the same reply is not recorded twice.
+  const m = arrive('ooo@people.example', { 'In-Reply-To': ref('ooo@people.example', a) });
+  await sleep(5);
+  const { markReplied } = await import('../server/src/campaigns/store.js');
+  markReplied(team.id, 'ooo@people.example', { productId: a.id });
+  await checkReplies(); assert.equal(events('ooo@people.example').length, 1, m.id);
+
+  // An answer from before a sequence started does not stop that sequence.
+  arrive('keep@people.example', {}, { at: Date.now() - 3 * 3600e3 });
+  db.prepare('UPDATE cmp_messages SET created_at = created_at - ? WHERE contact_id = ?').run(4 * 3600e3, cid('keep@people.example'));
+  await patch(a, { replyConnectionId: '' }); await patch(a, { replyConnectionId: box }); await checkReplies();
+  assert.equal(events('keep@people.example').length, 1); assert.equal(status('keep@people.example', sa), 'active');
+
+  // The mailbox cannot be read: visible, one alert, and replies that came in meanwhile are found afterwards.
+  await patch(a, { alertConnectionId: mm, alertChannel: 'webforx/alerts' });
+  const posts = (re) => mock.calls.filter((c) => c.path === '/mm/api/v4/posts' && re.test(c.body.message)).length;
+  mock.state.gmailDown = 401;
+  const now1 = await admin.post(`/api/v1/campaigns/products/${a.id}/check-replies`);
+  assert.equal(now1.status, 502); assert.match(now1.data.error?.message || now1.data.error, /no longer accepts the sign-in/);
+  for (let i = 0; i < 5; i++) await checkReplies();
+  const probs = async () => (await admin.get(`/api/v1/campaigns/problems?workspaceId=${team.id}`)).data.replyProblems.map((x) => x.productName);
+  assert.deepEqual(await probs(), ['Reply A', 'Reply B']);
+  assert.equal(posts(/not being checked/), 1);
+  arrive('bounce@people.example', { 'In-Reply-To': ref('bounce@people.example', a) });
+  mock.state.gmailDown = 0;
+  const back = await admin.post(`/api/v1/campaigns/products/${a.id}/check-replies`);
+  assert.equal(back.status, 200); assert.equal(back.data.replies, 1); assert.equal(back.data.address, 'hello@wftconnect.com');
+  assert.equal(status('bounce@people.example', sa), 'stopped:replied');
+  assert.deepEqual(await probs(), []); assert.equal(posts(/being checked again/), 1);
+
+  await admin.del(`/api/v1/connections/${box}`);
+  assert.deepEqual(await probs(), ['Reply A', 'Reply B'], 'a removed connection is not silent');
+  await patch(a, { replyConnectionId: '' }); await patch(b, { replyConnectionId: '' });
+  assert.deepEqual(await probs(), []);
+});
+
+test('replies: telling a person from a machine', async () => {
+  const { isAutomatic } = await import('../server/src/campaigns/replies.js');
+  const auto = [{ 'auto-submitted': 'auto-replied' }, { 'auto-submitted': 'auto-generated; owner' }, { 'x-autoreply': 'yes' }, { 'x-auto-response-suppress': 'All' }, { precedence: 'bulk' }, { 'content-type': 'multipart/report; report-type=disposition-notification' },
+    { 'return-path': '<>' }, { from: 'No Reply <no-reply@x.example>' }, { subject: 'Automatic reply: Hello' }, { subject: 'Out of Office Re: Hello' }, { subject: 'Réponse automatique : Hello' }, { subject: 'OOO: back Monday' }];
+  const human = [{}, { 'auto-submitted': 'no' }, { subject: 'Re: Hello' }, { subject: 'Re: Out of office hours?' }, { precedence: 'list' }, { subject: 'Automation question' }, { 'return-path': '<ada@x.example>' }, { from: 'ada@x.example', 'content-type': 'multipart/alternative' }];
+  for (const h of auto) assert.equal(isAutomatic(h), true, JSON.stringify(h));
+  for (const h of human) assert.equal(isAutomatic(h), false, JSON.stringify(h));
+});

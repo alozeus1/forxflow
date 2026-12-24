@@ -97,6 +97,18 @@ export async function startMock() {
       if (range.endsWith('!1:1')) return send(200, { values: [state.sheet[0]] });
       return send(200, { values: state.sheet });
     }
+    if (p === '/gmail/profile') return state.gmailDown ? send(state.gmailDown, { error: { message: 'Invalid Credentials' } }) : send(200, { emailAddress: 'hello@wftconnect.com' });
+    if (p === '/gmail/messages' && req.method === 'GET') { // newest first, paged, honours after:, like Gmail
+      if (state.gmailDown) return send(state.gmailDown, { error: { message: 'Invalid Credentials' } });
+      const after = Number(/after:(\d+)/.exec(u.searchParams.get('q') || '')?.[1] || 0) * 1000; const size = Math.min(state.gmailPage || 500, Number(u.searchParams.get('maxResults') || 100)); const from = Number(u.searchParams.get('pageToken') || 0);
+      const all = (state.mailbox || []).filter((m) => m.at >= after).sort((a, b) => b.at - a.at);
+      return send(200, { messages: all.slice(from, from + size).map((m) => ({ id: m.id })), nextPageToken: from + size < all.length ? String(from + size) : undefined });
+    }
+    if (p.startsWith('/gmail/messages/') && req.method === 'GET') {
+      const m = (state.mailbox || []).find((x) => x.id === decodeURIComponent(p.split('/').pop())); if (!m || m.deleted) return send(404, { error: { message: 'Not Found' } });
+      const want = u.searchParams.getAll('metadataHeaders').map((x) => x.toLowerCase());
+      return send(200, { id: m.id, internalDate: String(m.at), payload: { headers: Object.entries(m.headers).filter(([k]) => want.includes(k.toLowerCase())).map(([name, value]) => ({ name, value })) } });
+    }
     if (p === '/gmail/messages/send') return send(200, { id: 'm1', threadId: 't1' });
     // OpenAI-compatible: first call asks for a tool, second answers.
     if (p === '/openai/v1/chat/completions') {
