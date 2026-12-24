@@ -522,6 +522,43 @@ try {
   });
 
   let inviteUrl;
+  await step('campaigns: an email outage shows a banner, alerts Mattermost once, and clears when mail is back', async () => {
+    const ws = await currentWs();
+    const ap = (await apiCall('GET', `/campaigns/overview?workspaceId=${ws}`)).products.find((p) => p.name === 'ApexPredict');
+    await apiCall('POST', '/connections', { workspaceId: ws, connector: 'mattermost', name: 'Ops chat', data: { serverUrl: `${mock.base}/mm`, accessToken: 'mm-token' } });
+    await page.goto(`${base}/app/campaigns/products/${ap.id}?tab=settings`);
+    await page.getByLabel('Mattermost connection').selectOption({ label: 'Ops chat' });
+    await page.getByLabel('Alert channel').fill('webforx/alerts');
+    await page.getByRole('button', { name: 'Save settings' }).click();
+    await page.getByRole('button', { name: 'Send a test alert' }).click();
+    await page.getByText('Test alert sent to Mattermost').last().waitFor();
+
+    const seq = (await apiCall('POST', '/campaigns/sequences', { workspaceId: ws, productId: ap.id, name: 'Outage check', settings: { trigger: 'manual' }, steps: [{ subject: 'Outage check', body: 'Hello' }] })).sequence;
+    await apiCall('POST', `/campaigns/sequences/${seq.id}/status`, { status: 'active' });
+    await apiCall('POST', '/campaigns/contacts', { workspaceId: ws, productId: ap.id, email: 'waiting@acme.io', consentBasis: 'opt_in' });
+    assert.equal((await apiCall('POST', `/campaigns/sequences/${seq.id}/enroll`, { emails: ['waiting@acme.io'] })).enrolled, 1);
+    mock.state.resendDown = 503;
+    for (let i = 0; i < 3; i++) await apiCall('POST', '/campaigns/send-now', { workspaceId: ws, ignoreWindow: true });
+    assert.equal(mock.calls.filter((c) => c.path === '/mm/api/v4/posts' && /ApexPredict cannot send email/.test(c.body.message)).length, 1, 'one alert');
+
+    await page.goto(base + '/app');
+    const banner = page.getByRole('alert').filter({ hasText: 'ApexPredict cannot send email' });
+    await banner.getByText(/HTTP 503/).waitFor(); await banner.getByText(/person is waiting|people are waiting/).waitFor(); await banner.getByText(/Mattermost channel has been told/).waitFor();
+    await shot('34-campaign-outage-home');
+    await page.setViewportSize({ width: 390, height: 844 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), 'banner fits a phone');
+    await shot('35-campaign-outage-mobile');
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(`${base}/app/campaigns/sequences/${seq.id}`);
+    await page.locator('.seq-head').getByText('Cannot send').waitFor();
+
+    mock.state.resendDown = 0;
+    await apiCall('POST', '/campaigns/send-now', { workspaceId: ws, ignoreWindow: true });
+    await page.goto(`${base}/app/campaigns/products/${ap.id}`);
+    await page.locator('.activity').getByText('Sending works again').first().waitFor();
+    assert.equal(await page.getByRole('alert').count(), 0, 'banner is gone');
+    assert.equal(mock.state.resend.filter((m) => m.to[0] === 'waiting@acme.io' && m.subject === 'Outage check').length, 1, 'delivered once');
+  });
   await step('shared workspace + invite a non-technical teammate as operator', async () => {
     await page.goto(base + '/app/settings');
     await page.getByRole('button', { name: /Switch to Web Forx Technology Limited/ }).click();

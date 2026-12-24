@@ -173,6 +173,13 @@ const MIGRATIONS = [
   CREATE INDEX idx_cmp_ev_product ON cmp_events(product_id, type, created_at);
   CREATE INDEX idx_cmp_ev_contact ON cmp_events(contact_id, created_at);
   `,
+  // v5 — Campaigns: is each product able to send? (one row per product, see campaigns/health.js)
+  `
+  CREATE TABLE cmp_send_health (
+    product_id TEXT PRIMARY KEY REFERENCES cmp_products(id) ON DELETE CASCADE, failing_since INTEGER, error TEXT, fails INTEGER NOT NULL DEFAULT 0,
+    last_fail_at INTEGER, next_try_at INTEGER NOT NULL DEFAULT 0, event_at INTEGER, alerted_at INTEGER, last_alert_at INTEGER, alert_error TEXT
+  );
+  `,
 ];
 
 let db;

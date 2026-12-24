@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams, Link, useSearchParams } from 'react-router-dom';
 import { Plus, Upload, Download, Search, ArrowLeft, ShieldCheck, AlertTriangle, KeyRound, Copy, X } from 'lucide-react';
 import { api, useApp, useLoad, Modal, useToast, ago, CopyRow } from '../lib.jsx';
@@ -13,6 +13,36 @@ export const BASIS = {
 const pct = (v) => `${(v || 0).toFixed(1)}%`;
 const n = (v) => (v || 0).toLocaleString();
 
+/** "Cannot send" banners. Checks every 30 seconds, so a problem appears without a page reload. */
+export function SendingProblems({ productId, onChange }) {
+  const { ws } = useApp();
+  const [list, setList] = useState([]);
+  const seen = useRef(null); const changed = useRef(onChange); changed.current = onChange;
+  useEffect(() => {
+    let live = true; seen.current = null;
+    const check = async () => {
+      try {
+        const { problems } = await api.get(`/campaigns/problems?workspaceId=${ws.id}`);
+        if (!live) return;
+        const mine = productId ? problems.filter((p) => p.productId === productId) : problems;
+        const key = mine.map((p) => p.productId).join();
+        if (seen.current !== null && seen.current !== key) changed.current?.();
+        seen.current = key; setList(mine);
+      } catch { /* viewers have no access; keep the last known state on a network blip */ }
+    };
+    check(); const t = setInterval(check, 30000);
+    return () => { live = false; clearInterval(t); };
+  }, [ws.id, productId]);
+  return (<div aria-live="polite">{list.map((p) => (
+    <div key={p.productId} className="callout bad" role="alert">
+      <b><AlertTriangle size={15} /> {p.productName} cannot send email</b>
+      <p className="small">Reason: {p.error}</p>
+      <p className="small">{n(p.waiting)} {p.waiting === 1 ? 'person is' : 'people are'} waiting since {ago(p.since)}. Nobody has been dropped, and ForxFlow keeps trying.
+        {p.alert === 'sent' && ' Your Mattermost channel has been told.'}{p.alert === 'failed' && ` The Mattermost alert also failed: ${p.alertError}`}{p.alert === 'not_set_up' && ' No alert channel is set up for this product.'}</p>
+      <p className="small"><Link to="/app/connections">Check the connection</Link> · <Link to={`/app/campaigns/products/${p.productId}?tab=settings`}>Sender &amp; rules</Link></p>
+    </div>))}</div>);
+}
+
 export default function Campaigns() {
   const { ws } = useApp();
   const [sp, setSp] = useSearchParams();
@@ -23,6 +53,7 @@ export default function Campaigns() {
   return (
     <div className="page cmp">
       <div className="page-head"><div><h1>Campaigns</h1><p>Grow your products with email that people asked for — contacts, consent, follow-up sequences and results in one place. Unsubscribes, bounces and spam reports are handled for you.</p></div></div>
+      <SendingProblems onChange={reload} />
       {ws.kind === 'personal' && <div className="callout small" style={{ marginTop: 0 }}>Tip: run campaigns in a team workspace such as “Marketing”, so colleagues can help and contact data stays away from engineering workflows.</div>}
       <div className="tabs" role="tablist">{tabs.map(([k, l]) => <button key={k} role="tab" aria-selected={tab === k} className={tab === k ? 'on' : ''} onClick={() => setSp({ tab: k })}>{l}</button>)}</div>
       {tab === 'overview' && <Overview data={data} reload={reload} canEdit={canEdit} />}
@@ -73,7 +104,7 @@ function ProductCard({ p, onOpen }) {
   return (
     <button className="prod-card" onClick={onOpen} style={{ '--brand': p.settings.brandColor }}>
       <div className="spread"><div><h3>{p.name}</h3><span className="small muted">{p.url ? new URL(p.url).host : 'No website set'}</span></div>
-        {p.ready.ok ? <Health s={s} /> : <span className="badge warn"><AlertTriangle size={12} /> Setup needed</span>}</div>
+        {p.problem ? <span className="badge error">Cannot send</span> : p.ready.ok ? <Health s={s} /> : <span className="badge warn"><AlertTriangle size={12} /> Setup needed</span>}</div>
       <div className="kpis">
         <div><b>{n(s.mailable)}</b><span>can be emailed</span></div>
         <div><b>{n(s.sent)}</b><span>sent, 30 days</span></div>
@@ -111,6 +142,7 @@ export function ProductPage() {
       <Link to="/app/campaigns" className="back"><ArrowLeft size={15} /> Campaigns</Link>
       <div className="page-head"><div><h1>{p.name}</h1><p>{p.url ? <a href={p.url} target="_blank" rel="noreferrer">{p.url}</a> : 'No website set'} · sends as {p.settings.fromEmail ? `${p.settings.fromName || ''} <${p.settings.fromEmail}>` : '— not set —'}</p></div>
         {!p.ready.ok && <div className="callout warn small" style={{ margin: 0, maxWidth: 380 }}><b>Before you can send</b><ul>{p.ready.problems.map((x) => <li key={x}>{x}</li>)}</ul></div>}</div>
+      <SendingProblems productId={p.id} onChange={tab === 'results' ? reload : undefined} />
       <div className="tabs" role="tablist">{[['results', 'Results'], ['settings', 'Sender & rules'], ['connect', 'Connect your app']].map(([k, l]) => <button key={k} role="tab" aria-selected={tab === k} className={tab === k ? 'on' : ''} onClick={() => setSp({ tab: k })}>{l}</button>)}</div>
       {tab === 'results' && <Results data={data} />}
       {tab === 'settings' && <ProductSettings p={p} canEdit={canEdit} onSaved={reload} />}
@@ -138,13 +170,13 @@ function Results({ data }) {
           <span className="bar" style={{ height: `${(d.sent / max) * 100}%` }}><span className="clk" style={{ height: `${d.sent ? (d.clicked / d.sent) * 100 : 0}%` }} /></span>
           {d.conversions > 0 && <span className="dot">{d.conversions}</span>}</div>))}
       </div>
-      <div className="spread small muted"><span>{data.series[0]?.date}</span><span>Bounces {pct(s.rates.bounce)} · Spam reports {pct(s.rates.complaint)} <Health s={s} /></span><span>{data.series.at(-1)?.date}</span></div>
+      <div className="spread small muted"><span>{data.series[0]?.date}</span><span>Bounces {pct(s.rates.bounce)} · Spam reports {pct(s.rates.complaint)} {data.product.problem ? <span className="badge error">Cannot send</span> : <Health s={s} />}</span><span>{data.series.at(-1)?.date}</span></div>
     </div>
     <div className="panel" style={{ marginTop: 16 }}>
       <div className="panel-h"><h2 className="h2">Sequences</h2></div>
       {!data.sequences.length ? <div className="empty compact"><p>No sequences yet. Create one from the Sequences tab.</p></div> :
         <div className="table-wrap"><table className="t"><thead><tr><th>Sequence</th><th>Status</th><th>In progress</th><th>Sent</th><th>Opened</th><th>Clicked</th><th>Sign-ups</th></tr></thead><tbody>
-          {data.sequences.map((q) => <tr key={q.id} className="clickable" onClick={() => nav(`/app/campaigns/sequences/${q.id}`)}><td><b>{q.name}</b></td><td><SeqStatus s={q.status} /></td><td>{n(q.enrollments.active)}</td><td>{n(q.stats.sent)}</td>
+          {data.sequences.map((q) => <tr key={q.id} className="clickable" onClick={() => nav(`/app/campaigns/sequences/${q.id}`)}><td><b>{q.name}</b></td><td><SeqStatus s={q.status} problem={data.product.problem} /></td><td>{n(q.enrollments.active)}</td><td>{n(q.stats.sent)}</td>
             <td>{q.stats.sent ? pct((q.stats.opened / q.stats.sent) * 100) : '—'}</td><td>{q.stats.sent ? pct((q.stats.clicked / q.stats.sent) * 100) : '—'}</td><td>{n(q.conversions)}</td></tr>)}</tbody></table></div>}
     </div>
     <div className="panel" style={{ marginTop: 16 }}><div className="panel-h"><h2 className="h2">Recent activity</h2></div>
@@ -152,8 +184,8 @@ function Results({ data }) {
         <ul className="activity">{data.recent.map((e, i) => <li key={i}><span className={`ev ev-${e.type}`}>{EV[e.type] || e.type}</span><span>{e.email || '—'}</span><span className="muted small">{ago(e.at)}</span></li>)}</ul>}</div>
   </>);
 }
-export const EV = { signup: 'Signed up', activated: 'Activated', subscribed: 'Became paying', churned: 'Churned', click: 'Clicked', open: 'Opened', reply: 'Replied', unsubscribe: 'Unsubscribed', bounce: 'Bounced', complaint: 'Spam report', form_submit: 'Form sign-up', confirmed: 'Confirmed opt-in', enrolled: 'Started sequence', stage_changed: 'Stage changed', subscribed_list: 'Added to list', pending_confirmation: 'Awaiting confirmation', soft_bounce: 'Soft bounce', send_failed: 'Send failed' };
-export const SeqStatus = ({ s }) => <span className={`badge ${{ active: 'ok', paused: 'warn', draft: 'plain', archived: 'plain' }[s]}`}>{{ active: 'Active', paused: 'Paused', draft: 'Draft', archived: 'Archived' }[s]}</span>;
+export const EV = { signup: 'Signed up', activated: 'Activated', subscribed: 'Became paying', churned: 'Churned', click: 'Clicked', open: 'Opened', reply: 'Replied', unsubscribe: 'Unsubscribed', bounce: 'Bounced', complaint: 'Spam report', form_submit: 'Form sign-up', confirmed: 'Confirmed opt-in', enrolled: 'Started sequence', stage_changed: 'Stage changed', subscribed_list: 'Added to list', pending_confirmation: 'Awaiting confirmation', soft_bounce: 'Soft bounce', send_failed: 'Send failed', cannot_send: 'Sending stopped working', sending_restored: 'Sending works again' };
+export const SeqStatus = ({ s, problem }) => (s === 'active' && problem) ? <span className="badge error" title={problem.error}>Cannot send</span> : <span className={`badge ${{ active: 'ok', paused: 'warn', draft: 'plain', archived: 'plain' }[s]}`}>{{ active: 'Active', paused: 'Paused', draft: 'Draft', archived: 'Archived' }[s]}</span>;
 
 function ProductSettings({ p, canEdit, onSaved }) {
   const { ws } = useApp(); const toast = useToast();
@@ -167,6 +199,7 @@ function ProductSettings({ p, canEdit, onSaved }) {
     try { const { name, url, ...settings } = s; await api.patch(`/campaigns/products/${p.id}`, { name, url, settings }); toast('Saved'); onSaved(); } catch (e) { toast(e.message, 'error'); }
     setBusy(false);
   };
+  const testAlert = async () => { try { await api.post(`/campaigns/products/${p.id}/test-alert`); toast('Test alert sent to Mattermost'); } catch (e) { toast(e.message, 'error'); } };
   return (<fieldset disabled={!canEdit} className="settings-grid">
     <section className="panel pad">
       <h2 className="h2">Who it comes from</h2>
@@ -198,7 +231,14 @@ function ProductSettings({ p, canEdit, onSaved }) {
       <label className="row small"><input type="checkbox" checked={s.trackOpens} onChange={(e) => set('trackOpens', e.target.checked)} /> Track opens (approximate — Apple Mail pre-loads images)</label>
       <label className="row small"><input type="checkbox" checked={s.doubleOptIn} onChange={(e) => set('doubleOptIn', e.target.checked)} /> Website sign-ups must confirm by email (double opt-in)</label>
       <label className="field" style={{ marginTop: 12 }}><span className="lbl">Test mode: send everything to</span><input value={s.testRecipient} onChange={(e) => set('testRecipient', e.target.value)} placeholder="Leave blank to send for real" /><span className="hint">While set, every email goes to this address instead, marked [TEST], and doesn't count in results. Use it on staging.</span></label>
-      {canEdit && <button className="btn primary" onClick={save} disabled={busy}>{busy ? 'Saving…' : 'Save settings'}</button>}
+      <h3 className="h3">If it cannot send, tell us in Mattermost</h3>
+      <div className="row2"><label className="field"><span className="lbl">Mattermost connection</span>
+        <select value={s.alertConnectionId} onChange={(e) => set('alertConnectionId', e.target.value)}><option value="">No alerts</option>
+          {(ov?.alertConnections || []).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
+        <label className="field"><span className="lbl">Alert channel</span><input value={s.alertChannel} onChange={(e) => set('alertChannel', e.target.value)} placeholder="webforx/alerts" /></label></div>
+      <p className="hint" style={{ marginTop: 0 }}>Use team/channel from the Mattermost address bar. One alert is sent per outage, and another when sending works again.</p>
+      {canEdit && <div className="row wrap"><button className="btn primary" onClick={save} disabled={busy}>{busy ? 'Saving…' : 'Save settings'}</button>
+        <button type="button" className="btn" onClick={testAlert} disabled={busy || !p.settings.alertConnectionId || !p.settings.alertChannel}>Send a test alert</button></div>}
     </section>
   </fieldset>);
 }
@@ -413,7 +453,7 @@ function SequenceList({ products, canEdit }) {
     <div className="panel">
       {data && !data.sequences.length ? <div className="empty"><h3>No sequences yet</h3><p>A sequence is a series of emails sent with gaps between them — a welcome series, a follow-up for leads, or a one-off announcement.</p></div> :
         <table className="t"><thead><tr><th>Sequence</th><th>Product</th><th>Status</th><th>Starts when</th><th>In progress</th><th>Sent</th><th>Clicked</th></tr></thead><tbody>
-          {(data?.sequences || []).map((q) => <tr key={q.id} className="clickable" onClick={() => nav(`/app/campaigns/sequences/${q.id}`)}><td><b>{q.name}</b><div className="small muted">{q.steps.length} email{q.steps.length === 1 ? '' : 's'}</div></td><td>{byId[q.productId]?.name}</td><td><SeqStatus s={q.status} /></td>
+          {(data?.sequences || []).map((q) => <tr key={q.id} className="clickable" onClick={() => nav(`/app/campaigns/sequences/${q.id}`)}><td><b>{q.name}</b><div className="small muted">{q.steps.length} email{q.steps.length === 1 ? '' : 's'}</div></td><td>{byId[q.productId]?.name}</td><td><SeqStatus s={q.status} problem={byId[q.productId]?.problem} /></td>
             <td className="small">{triggerLabel(q.settings.trigger)}</td><td>{n(q.enrollments.active)}</td><td>{n(q.stats.sent)}</td><td>{q.stats.sent ? pct((q.stats.clicked / q.stats.sent) * 100) : '—'}</td></tr>)}</tbody></table>}
     </div>
     {creating && <Modal title="New sequence" onClose={() => setCreating(false)} footer={<><button className="btn" onClick={() => setCreating(false)}>Cancel</button><button className="btn primary" disabled={!f.name || !f.productId} onClick={create}>Create draft</button></>}>

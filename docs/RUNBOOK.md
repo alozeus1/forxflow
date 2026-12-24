@@ -88,6 +88,7 @@ Shutdown is graceful: SIGTERM stops triggers, then waits up to 25 s for running 
 |---|---|---|
 | Target unhealthy / `/readyz` 503 | Logs for `db` errors; disk full (`df -h /var/lib/forxflow`) | Free disk / grow EBS; restart; restore from Litestream if corrupt |
 | Spike in failed executions | *Executions → Failed*, group by workflow; error message on the failed step | Fix the connection or upstream API; then **Retry from failed step** in bulk via API (`POST /executions/:id/retry`) |
+| "Cannot send" banner or Mattermost alert | The reason in the banner; *Connections → Test* on the sending connection | Fix the service, login or From address. ForxFlow retries within 5 minutes, or press Save on *Sender & rules* to retry sooner |
 | Queue growing (`forxflow_queue_queued`) | Long-running steps or a hot webhook | Raise `FORXFLOW_WORKER_CONCURRENCY`, add a webhook rate limit, or deactivate the noisy workflow |
 | Suspected leaked API key | Developer → API keys → last used / use count; audit log `via=api_key` | Revoke the key, review the audit log, rotate affected app tokens |
 | Suspected leaked encryption key or DB | — | Rotate the encryption key **and every third-party token** stored in connections; review the audit log |

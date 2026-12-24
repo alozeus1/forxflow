@@ -21,7 +21,7 @@ const productField = F.str('product', 'Product', { required: true, placeholder: 
 const emailField = F.str('email', 'Email', { required: true, placeholder: '{{ $json.email }}' });
 
 // Events that may start workflows. stage_changed/enrolled are excluded so a workflow can't trigger itself in a loop.
-export const TRIGGERABLE = ['signup', 'activated', 'subscribed', 'churned', 'form_submit', 'confirmed', 'unsubscribe', 'bounce', 'complaint', 'click', 'open', 'reply', 'send_failed'];
+export const TRIGGERABLE = ['signup', 'activated', 'subscribed', 'churned', 'form_submit', 'confirmed', 'unsubscribe', 'bounce', 'complaint', 'click', 'open', 'reply', 'send_failed', 'cannot_send', 'sending_restored'];
 
 export const campaigns = {
   id: 'campaigns', name: 'Campaigns', category: 'Marketing', icon: 'megaphone', color: '#0f766e',

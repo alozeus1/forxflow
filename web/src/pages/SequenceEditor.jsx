@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import { ArrowLeft, Plus, Trash2, Send, Play, Pause, Archive, Copy, ChevronUp, ChevronDown, UserPlus } from 'lucide-react';
 import { api, useApp, useLoad, Modal, useToast } from '../lib.jsx';
-import { STAGE_LABEL, SeqStatus, triggerLabel } from './Campaigns.jsx';
+import { STAGE_LABEL, SeqStatus, SendingProblems, triggerLabel } from './Campaigns.jsx';
 
 const MERGE = [['{{ first_name | there }}', 'First name'], ['{{ company }}', 'Company'], ['{{ product_name }}', 'Product'], ['[[button: Start free | https://]]', 'Button'], ['[link text](https://)', 'Link']];
 const EVENTS = ['signup', 'activated', 'subscribed', 'churned', 'form_submit'];
@@ -43,7 +43,7 @@ export default function SequenceEditor() {
       <Link to="/app/campaigns?tab=sequences" className="back"><ArrowLeft size={15} /> Sequences</Link>
       <div className="seq-head">
         <div className="grow"><input className="title-input" value={seq.name} readOnly={!canEdit} onChange={(e) => set({ name: e.target.value })} aria-label="Sequence name" />
-          <div className="small muted"><SeqStatus s={seq.status} /> {product?.name} · {seq.enrollments.active || 0} in progress · {seq.enrollments.completed || 0} finished · {data.conversions} sign-ups from this sequence</div></div>
+          <div className="small muted"><SeqStatus s={seq.status} problem={product?.problem} /> {product?.name} · {seq.enrollments.active || 0} in progress · {seq.enrollments.completed || 0} finished · {data.conversions} sign-ups from this sequence</div></div>
         <div className="row wrap">
           {canEdit && <button className="btn" onClick={() => setEnrolling(true)}><UserPlus size={15} /> Add people</button>}
           <button className="btn" onClick={dup}><Copy size={15} /> Duplicate</button>
@@ -52,6 +52,7 @@ export default function SequenceEditor() {
           {canEdit && (seq.status === 'active' ? <button className="btn" onClick={() => status('paused')}><Pause size={15} /> Pause</button> : <button className="btn primary" onClick={() => status('active')}><Play size={15} /> {seq.status === 'paused' ? 'Resume' : 'Activate'}</button>)}
         </div>
       </div>
+      {product && <SendingProblems productId={product.id} />}
       {product && !product.ready.ok && <div className="callout warn small"><b>{product.name} can't send yet:</b> {product.ready.problems.join(' · ')}. <Link to={`/app/campaigns/products/${product.id}?tab=settings`}>Fix in product settings</Link></div>}
 
       <div className="seq-grid">
