@@ -37,7 +37,7 @@ export function SendingProblems({ productId, onChange }) {
     <div key={p.productId} className="callout bad" role="alert">
       <b><AlertTriangle size={15} /> {p.productName} cannot send email</b>
       <p className="small">Reason: {p.error}</p>
-      <p className="small">{n(p.waiting)} {p.waiting === 1 ? 'person is' : 'people are'} waiting since {ago(p.since)}. Nobody has been dropped, and ForxFlow keeps trying.
+      <p className="small">{n(p.waiting)} {p.waiting === 1 ? 'person is' : 'people are'} waiting. The problem started {ago(p.since)}. Nobody has been dropped, and ForxFlow keeps trying.
         {p.alert === 'sent' && ' Your Mattermost channel has been told.'}{p.alert === 'failed' && ` The Mattermost alert also failed: ${p.alertError}`}{p.alert === 'not_set_up' && ' No alert channel is set up for this product.'}</p>
       <p className="small"><Link to="/app/connections">Check the connection</Link> · <Link to={`/app/campaigns/products/${p.productId}?tab=settings`}>Sender &amp; rules</Link></p>
     </div>))}</div>);
