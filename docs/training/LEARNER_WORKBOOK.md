@@ -150,7 +150,7 @@ Connections, secrets, webhooks and schedules — the plumbing between tools.
 1. Open Campaigns → Add product. Name it "Training brand" and give it any https:// website.
 2. In Sender & rules choose the training email connection, fill From, Postal address and set Test mode to your own email. Save.
 3. Contacts → Import CSV: paste three classmates' emails with an "email,first_name" header, choose "They opted in" and write where the list came from.
-4. Sequences → New sequence → Lead follow-up. Personalise email 1 with {{ first_name | there }} and press "Send a test" — check your inbox.
+4. Sequences → New sequence → Lead follow-up. Personalise email 1 with {{ first_name | there }} and replace every [Write: …] in all three emails. Save, then press "Send a test" — check your inbox.
 5. Press Activate. An admin presses Send now (or wait for sending hours). Then open the product's Results tab.
 
 **Stuck?** If Activate says the product is not ready, the message lists exactly what is missing (sender, From address or postal address).

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
-import { ReactFlow, ReactFlowProvider, Background, Controls, MiniMap, Handle, Position, useReactFlow } from '@xyflow/react';
+import { ReactFlow, ReactFlowProvider, Background, Controls, MiniMap, Handle, Position, useReactFlow, useUpdateNodeInternals } from '@xyflow/react';
 import { ChevronLeft, Play, Save, Search, Trash2, Copy, Settings2, History, Download, MoreHorizontal, Plus, TriangleAlert, Radio, Rows3, Network, CircleHelp, Power } from 'lucide-react';
 import { api, useApp, useToast, AppIcon, Toggle, Fields, Modal, Json, StatusBadge, CopyRow, dur, ago, humanizeError, sortConnectorsForUsers, collectUpstreamFields } from '../lib.jsx';
 import { ConnectionModal } from './Connections.jsx';
@@ -45,11 +45,16 @@ const needsConnection = (nt, connectorById) => {
 };
 
 // ---------- canvas node ----------
-function FFNode({ data, selected }) {
+function FFNode({ id, data, selected, width, height }) {
   const { node, nt, run } = data;
   const outs = outputsOf(nt, node);
   const inputs = nt?.inputs || 1;
   const isTrigger = nt?.kind === 'trigger';
+  // React Flow drops a node's connection points if the editor re-renders before the node's size is stored, and then
+  // skips its lines. Measure them again once the size is known, and whenever the outputs change.
+  const updateInternals = useUpdateNodeInternals();
+  const ports = `${isTrigger ? 0 : inputs}:${outs.join()}`;
+  useEffect(() => { if (width && height) updateInternals(id); }, [id, width, height, ports, updateInternals]);
   return (
     <div className={`ffn ${selected ? 'selected' : ''} ${isTrigger ? 'trigger' : ''} ${node.disabled ? 'disabled' : ''} ${data.warn ? 'warn' : ''} ${run?.status === 'error' ? 'ran-error' : ''}`} title={data.warn || ''}>
       {run && <span className={`st ${run.status === 'error-continued' ? 'error' : run.status}`}>{run.status === 'skipped' ? 'skipped' : run.status === 'error' ? 'failed' : `${Object.values(run.outputCounts || {}).reduce((a, b) => a + b, 0)} item${Object.values(run.outputCounts || {}).reduce((a, b) => a + b, 0) === 1 ? '' : 's'}`}</span>}

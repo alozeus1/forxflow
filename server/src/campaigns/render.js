@@ -54,6 +54,22 @@ export function merge(tpl, vars, { html = false, md = false } = {}) {
   });
 }
 
+// Starter emails mark the parts a person must write as [Write: …]. The older starters used these half-finished
+// sentences instead, and sequences created from them are still in people's databases.
+const OLD_STARTER_GAPS = ["I'm reaching out because …", 'just floating this back up …', "I don't want to clutter your inbox …", 'Here is the one thing to do first …', 'start by …', 'since you left …'];
+/** The first piece of starter text nobody has filled in yet (subject, preview text or body), or null when the email is ready. */
+export function unfinishedText(step) {
+  for (const part of [step?.subject, step?.preheader, step?.body]) {
+    const text = String(part || '');
+    const marker = /\[Write:[^\]\n]*\]?/i.exec(text)?.[0];
+    if (marker) return marker;
+    // Only when the sentence stops there: "since you left … and more" is real writing.
+    const gap = OLD_STARTER_GAPS.find((g) => text.split(/\r?\n/).some((line) => line.trimEnd().endsWith(g)));
+    if (gap) return gap;
+  }
+  return null;
+}
+
 // ---- Markdown (paragraphs, **bold**, *italic*, [links](url), - lists, # headings, > quotes, buttons) ----
 function inline(s) {
   return s
