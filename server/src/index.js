@@ -7,6 +7,7 @@ import { loadKeyring } from './crypto.js';
 import { registerAll } from './connectors/index.js';
 import { loadCustomConnectors } from './connectors/custom/index.js';
 import { startCampaigns, stopCampaigns } from './campaigns/engine.js';
+import { startReplies, stopReplies } from './campaigns/replies.js';
 import { createApp } from './app.js';
 import { startQueue, stopQueue } from './engine/queue.js';
 import { bootTriggers, stopAllTriggers } from './engine/triggers.js';
@@ -22,6 +23,7 @@ export async function start({ port = config.port } = {}) {
   bootTriggers();
   startSocial();
   startCampaigns();
+  startReplies();
   const server = await new Promise((resolve) => { const s = app.listen(port, config.host, () => resolve(s)); });
   server.keepAliveTimeout = 65000; server.headersTimeout = 66000; // play nicely with ALB/Caddy keep-alives
   log.info('ForxFlow started', { port: server.address().port, publicUrl: config.publicUrl, env: config.env });
@@ -29,6 +31,7 @@ export async function start({ port = config.port } = {}) {
     stopAllTriggers();
     stopSocial();
     stopCampaigns();
+    stopReplies();
     await new Promise((r) => server.close(r));
     const left = await stopQueue();
     if (left) log.warn('shutdown with executions still running', { count: left });

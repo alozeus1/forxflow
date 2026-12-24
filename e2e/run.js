@@ -18,7 +18,7 @@ const step = async (name, fn) => {
 
 const mock = await startMock();
 const srv = await startServer();
-{ const { config } = await import('../server/src/config.js'); config.providerOverrides = { ...config.providerOverrides, 'https://api.resend.com': `${mock.base}/resend` }; }
+{ const { config } = await import('../server/src/config.js'); config.providerOverrides = { ...config.providerOverrides, 'https://api.resend.com': `${mock.base}/resend`, 'https://gmail.googleapis.com/gmail/v1/users/me': `${mock.base}/gmail`, 'https://oauth2.googleapis.com/token': `${mock.base}/google/token` }; }
 const base = srv.base;
 const browser = await chromium.launch({ executablePath: chrome, headless: true, args: ['--no-sandbox'] });
 const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
@@ -519,6 +519,9 @@ try {
     await dr.getByText('Clicked').first().waitFor();
     await dr.getByText('Signed up').first().waitFor();
     await shot('34-campaign-contact');
+    await dr.getByRole('button', { name: 'Replied', exact: true }).click();
+    await page.getByText('Marked as replied. Follow-ups stopped').waitFor();
+    await dr.getByText('Replied', { exact: true }).nth(1).waitFor();
   });
 
   let inviteUrl;
@@ -558,6 +561,45 @@ try {
     await page.locator('.activity').getByText('Sending works again').first().waitFor();
     assert.equal(await page.getByRole('alert').count(), 0, 'banner is gone');
     assert.equal(mock.state.resend.filter((m) => m.to[0] === 'waiting@acme.io' && m.subject === 'Outage check').length, 1, 'delivered once');
+  });
+  await step('campaigns: choose a reply mailbox, find a reply, and see a warning when the mailbox cannot be read', async () => {
+    const ws = await currentWs();
+    const ap = (await apiCall('GET', `/campaigns/overview?workspaceId=${ws}`)).products.find((p) => p.name === 'ApexPredict');
+    const { generateKeyPairSync } = await import('node:crypto');
+    const key = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs8', format: 'pem' });
+    await apiCall('POST', '/connections', { workspaceId: ws, connector: 'google', name: 'Hello mailbox', data: { authMethod: 'serviceAccount', serviceAccountJson: JSON.stringify({ client_email: 'svc@x.iam.gserviceaccount.com', private_key: key, token_uri: 'https://oauth2.googleapis.com/token' }), impersonate: 'hello@wftconnect.com' } });
+    const seq = (await apiCall('POST', '/campaigns/sequences', { workspaceId: ws, productId: ap.id, name: 'Reply check', settings: { trigger: 'manual' }, steps: [{ subject: 'Reply check', body: 'Hello' }, { subject: 'Still there?', body: 'Hi', delayHours: 72 }] })).sequence;
+    await page.goto(`${base}/app/campaigns/sequences/${seq.id}`);
+    await page.getByText('No mailbox is being watched').waitFor();
+    await apiCall('POST', `/campaigns/sequences/${seq.id}/status`, { status: 'active' });
+    await apiCall('POST', '/campaigns/contacts', { workspaceId: ws, productId: ap.id, email: 'answers@acme.io', consentBasis: 'opt_in' });
+    await apiCall('POST', `/campaigns/sequences/${seq.id}/enroll`, { emails: ['answers@acme.io'] });
+    await apiCall('POST', '/campaigns/send-now', { workspaceId: ws, ignoreWindow: true });
+    mock.state.mailbox = [{ id: 'g1', at: Date.now(), headers: { From: 'Ada <answers@acme.io>', Subject: 'Re: Reply check' } }];
+
+    await page.goto(`${base}/app/campaigns/products/${ap.id}?tab=settings`);
+    await page.getByLabel('Watch this mailbox for replies').selectOption({ label: 'Hello mailbox' });
+    await page.getByRole('button', { name: 'Save settings' }).click();
+    await page.getByRole('button', { name: 'Check now' }).click();
+    await page.getByText(/1 reply, 0 automatic/).waitFor();
+    await page.getByText(/Watching hello@wftconnect\.com\. Last checked/).waitFor();
+    await shot('36-campaign-replies');
+    await page.goto(`${base}/app/campaigns/products/${ap.id}`);
+    await page.locator('.activity').getByText('Replied').first().waitFor();
+    assert.equal((await apiCall('GET', `/campaigns/sequences/${seq.id}`)).sequence.enrollments.stopped, 1, 'follow-ups stopped');
+
+    mock.state.gmailDown = 401;
+    await page.goto(`${base}/app/campaigns/products/${ap.id}?tab=settings`);
+    await page.getByRole('button', { name: 'Check now' }).click();
+    await page.getByText(/Could not read the mailbox/).waitFor();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(base + '/app');
+    await page.getByRole('alert').filter({ hasText: 'Replies to ApexPredict are not being checked' }).getByText(/no longer accepts the sign-in/).waitFor();
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), 'banner fits a phone');
+    await shot('37-campaign-replies-broken-mobile');
+    await page.setViewportSize({ width: 1440, height: 900 });
+    mock.state.gmailDown = 0;
+    await apiCall('POST', `/campaigns/products/${ap.id}/check-replies`);
   });
   await step('shared workspace + invite a non-technical teammate as operator', async () => {
     await page.goto(base + '/app/settings');

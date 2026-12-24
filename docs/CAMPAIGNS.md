@@ -79,6 +79,7 @@ You can use **Resend** (API key) or any **SMTP** relay instead; the rest of this
 | Warm-up | On for new domains. Default: start at 30 a day and grow 30% per day up to the limit. |
 | Sending hours | 08:00–18:00, Mon–Fri in the audience's time zone (`Africa/Lagos` for Nigeria) |
 | Double opt-in | On for website forms |
+| Watch this mailbox for replies | The Google connection of the mailbox behind your reply-to address (§2.6) |
 | Mattermost alerts | Pick a Mattermost connection and a `team/channel`, save, then press **Send a test alert** |
 | Test mode | Set to your own address on **staging**, so nothing reaches real people. Clear it in production. |
 
@@ -119,6 +120,26 @@ Requests older than 5 minutes or with a wrong signature are rejected with HTTP 4
 - needs the consent box ticked;
 - has a hidden spam trap and per-IP rate limits;
 - with double opt-in, sends a confirmation email, and the person counts as subscribed only after they click.
+
+### 2.6 Stop follow-ups when someone replies
+ForxFlow checks the mailbox that receives your replies every 2 minutes. When a contact answers, their follow-ups stop.
+
+1. In Google Cloud Console, create an OAuth client (Web) with the redirect address shown on the connection, and turn on the Gmail API. For a Google Workspace account, set the audience to **Internal**. An *External* app left in *Testing* is signed out every 7 days.
+2. **Connections → Add connection → Google account.** For a connection used only for this, set *Scopes* to `openid email https://www.googleapis.com/auth/gmail.readonly`, so it can read mail and nothing else. Press **Connect with Google** and sign in **as the mailbox behind your reply-to address** (or a member who receives its mail).
+3. **Sender & rules → Watch this mailbox for replies**, pick the connection, save, then press **Check now**.
+
+To try it: with test mode off, send a two-step sequence to a personal address, reply from it, then press **Check now**. A reply sent from the watched mailbox itself does not count.
+
+What counts as a reply:
+- The writer must be a contact who was sent a campaign email. Pressing Reply or writing a new email within 90 days both count. `ada@x.io` answering for `ada+test@x.io` counts when they press Reply.
+- A reply to one product leaves the other products' sequences running. If it can't be tied to one email, it counts for every product that watches this mailbox and emailed them.
+- Out-of-office messages, delivery failures, read receipts and other automatic mail do not count. Neither does mail from an address that isn't a contact, or anything in spam.
+- Sequences with **they reply** switched off keep going.
+- Got an answer by phone or somewhere else? Open the contact and press **Replied**.
+
+When you first choose a mailbox, the last 7 days are checked too. If the mailbox can't be read, Home and the product show **Replies are not being checked**, one Mattermost alert goes out after about 5 minutes, and nothing is lost: replies that arrived meanwhile are found once it works again. Follow-ups keep going out until then.
+
+Privacy: ForxFlow asks Gmail only for headers (who wrote, subject, and technical fields), never the text, and stores only Gmail's message ID. Google's read permission itself covers the whole mailbox, so prefer a shared address such as `hello@` over someone's personal mailbox.
 
 ---
 
@@ -190,7 +211,8 @@ What Gmail expects (ForxFlow handles the email side; the DNS side is §2.2):
   - Post to Mattermost when someone signs up for ApexPredict.
   - Create a Taiga task when a WFT Connect lead replies.
   - Alert #ops when a spam report arrives.
-- **Replies:** pair the Gmail trigger *New email matching search* (`to:tips@mail.apexpredict.com`) with **Mark as replied**, so follow-ups stop when someone answers.
+- **Replies:** detected automatically when a mailbox is watched (§2.6). If replies go somewhere else (a help desk, a non-Google mailbox), send them to a workflow and use **Mark as replied**.
+- **Do something with a reply:** the *Campaign event* trigger with *reply* starts a workflow for every answer.
 - **Agents (MCP):** `campaign_overview`, `campaign_contact_upsert` (consent basis required), `campaign_record_event`, and `campaign_draft_sequence`, which only saves **drafts**; a person reviews and presses Activate. Give each agent its own API key with only `mcp` and `campaigns:read`, adding `campaigns:write` only if needed.
 
 ---

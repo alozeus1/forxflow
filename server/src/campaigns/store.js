@@ -32,6 +32,7 @@ export const DEFAULT_PRODUCT_SETTINGS = {
   trackOpens: true, trackClicks: true, utmSource: 'forxflow',
   doubleOptIn: true, allowedOrigins: [], testRecipient: '', sesConfigurationSet: '',
   alertConnectionId: '', alertChannel: '', // Mattermost: where "cannot send" alerts go
+  replyConnectionId: '', // Google connection of the mailbox that receives replies
 };
 
 export function productSettings(row) {
@@ -55,7 +56,7 @@ const slugify = (s) => String(s || '').toLowerCase().replace(/^https?:\/\//, '')
 export function sanitizeSettings(input = {}, prev = DEFAULT_PRODUCT_SETTINGS) {
   const s = { ...prev };
   const str = (k, max = 300) => { if (input[k] !== undefined) s[k] = String(input[k] ?? '').trim().slice(0, max); };
-  ['fromName', 'replyTo', 'senderConnectionId', 'postalAddress', 'companyName', 'timezone', 'utmSource', 'sesConfigurationSet', 'brandColor', 'alertConnectionId'].forEach((k) => str(k, k === 'postalAddress' ? 400 : 200));
+  ['fromName', 'replyTo', 'senderConnectionId', 'postalAddress', 'companyName', 'timezone', 'utmSource', 'sesConfigurationSet', 'brandColor', 'alertConnectionId', 'replyConnectionId'].forEach((k) => str(k, k === 'postalAddress' ? 400 : 200));
   if (input.fromEmail !== undefined) { const e = input.fromEmail ? normEmail(input.fromEmail) : ''; if (input.fromEmail && !e) throw httpErr(400, 'From email is not a valid address'); s.fromEmail = e; }
   if (input.replyTo) { const e = normEmail(input.replyTo); if (!e) throw httpErr(400, 'Reply-to is not a valid address'); s.replyTo = e; }
   if (input.testRecipient !== undefined) { const e = input.testRecipient ? normEmail(input.testRecipient) : ''; if (input.testRecipient && !e) throw httpErr(400, 'Test recipient is not a valid address'); s.testRecipient = e; }
@@ -313,13 +314,15 @@ export function productEvent(product, body, { ip } = {}) {
   return { eventId: evId, contactId: contact.id, stage: membership(contact.id, product.id)?.stage, attribution, enrolledIn: enrolled };
 }
 
-export function markReplied(ws, email, { productId } = {}) {
+/** `before`: when the reply arrived. Sequences started after that are left alone. `message`: the email they answered, if known. `record: false` stops follow-ups without counting another reply. */
+export function markReplied(ws, email, { productId, before = now(), message = null, data = {}, record = true } = {}) {
   const c = contactByEmail(ws, normEmail(email) || '');
   if (!c) return { ok: false, reason: 'no such contact' };
-  const rows = db().prepare(`SELECT e.id, e.product_id, e.sequence_id, s.settings FROM cmp_enrollments e JOIN cmp_sequences s ON s.id = e.sequence_id WHERE e.contact_id = ? AND e.status = 'active' ${productId ? 'AND e.product_id = ?' : ''}`).all(c.id, ...(productId ? [productId] : []));
+  const rows = db().prepare(`SELECT e.id, e.product_id, e.sequence_id, s.settings FROM cmp_enrollments e JOIN cmp_sequences s ON s.id = e.sequence_id WHERE e.contact_id = ? AND e.status = 'active' AND e.enrolled_at <= ? ${productId ? 'AND e.product_id = ?' : ''}`).all(c.id, before, ...(productId ? [productId] : []));
   let stopped = 0;
   for (const r of rows) if (j(r.settings, {}).stopOnReply !== false) stopped += stopEnrollments({ id: r.id }, 'replied');
-  const last = db().prepare(`SELECT * FROM cmp_messages WHERE contact_id = ? AND test = 0 ${productId ? 'AND product_id = ?' : ''} ORDER BY sent_at DESC LIMIT 1`).get(c.id, ...(productId ? [productId] : []));
-  addEvent({ workspaceId: ws, productId: last?.product_id || productId || null, contactId: c.id, type: 'reply', sequenceId: last?.sequence_id || null, messageId: last?.id || null, data: {} });
+  if (!record) return { ok: true, stopped };
+  const last = message || db().prepare(`SELECT * FROM cmp_messages WHERE contact_id = ? AND test = 0 ${productId ? 'AND product_id = ?' : ''} ORDER BY sent_at DESC LIMIT 1`).get(c.id, ...(productId ? [productId] : []));
+  addEvent({ workspaceId: ws, productId: last?.product_id || productId || null, contactId: c.id, type: 'reply', sequenceId: last?.sequence_id || null, messageId: last?.id || null, data });
   return { ok: true, stopped };
 }

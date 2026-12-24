@@ -13,21 +13,21 @@ export const BASIS = {
 const pct = (v) => `${(v || 0).toFixed(1)}%`;
 const n = (v) => (v || 0).toLocaleString();
 
-/** "Cannot send" banners. Checks every 30 seconds, so a problem appears without a page reload. */
+/** "Cannot send" and "replies are not being checked" banners. Checks every 30 seconds, so a problem appears without a page reload. */
 export function SendingProblems({ productId, onChange }) {
   const { ws } = useApp();
-  const [list, setList] = useState([]);
+  const [list, setList] = useState([]); const [replies, setReplies] = useState([]);
   const seen = useRef(null); const changed = useRef(onChange); changed.current = onChange;
   useEffect(() => {
     let live = true; seen.current = null;
     const check = async () => {
       try {
-        const { problems } = await api.get(`/campaigns/problems?workspaceId=${ws.id}`);
+        const { problems, replyProblems } = await api.get(`/campaigns/problems?workspaceId=${ws.id}`);
         if (!live) return;
         const mine = productId ? problems.filter((p) => p.productId === productId) : problems;
         const key = mine.map((p) => p.productId).join();
         if (seen.current !== null && seen.current !== key) changed.current?.();
-        seen.current = key; setList(mine);
+        seen.current = key; setList(mine); setReplies((replyProblems || []).filter((p) => !productId || p.productId === productId));
       } catch { /* viewers have no access; keep the last known state on a network blip */ }
     };
     check(); const t = setInterval(check, 30000);
@@ -40,6 +40,12 @@ export function SendingProblems({ productId, onChange }) {
       <p className="small">{n(p.waiting)} {p.waiting === 1 ? 'person is' : 'people are'} waiting. The problem started {ago(p.since)}. Nobody has been dropped, and ForxFlow keeps trying.
         {p.alert === 'sent' && ' Your Mattermost channel has been told.'}{p.alert === 'failed' && ` The Mattermost alert also failed: ${p.alertError}`}{p.alert === 'not_set_up' && ' No alert channel is set up for this product.'}</p>
       <p className="small"><Link to="/app/connections">Check the connection</Link> · <Link to={`/app/campaigns/products/${p.productId}?tab=settings`}>Sender &amp; rules</Link></p>
+    </div>))}{replies.map((p) => (
+    <div key={p.productId} className="callout bad" role="alert">
+      <b><AlertTriangle size={15} /> Replies to {p.productName} are not being checked</b>
+      <p className="small">Reason: {p.error}</p>
+      <p className="small">{p.since ? `The problem started ${ago(p.since)}. ` : ''}Follow-ups are still going out, even to people who have replied. Replies that arrive meanwhile are found once this is fixed.</p>
+      <p className="small"><Link to="/app/connections">Check the Google connection</Link> · <Link to={`/app/campaigns/products/${p.productId}?tab=settings`}>Sender &amp; rules</Link></p>
     </div>))}</div>);
 }
 
@@ -200,6 +206,15 @@ function ProductSettings({ p, canEdit, onSaved }) {
     setBusy(false);
   };
   const testAlert = async () => { try { await api.post(`/campaigns/products/${p.id}/test-alert`); toast('Test alert sent to Mattermost'); } catch (e) { toast(e.message, 'error'); } };
+  const [checking, setChecking] = useState(false);
+  const checkReplies = async () => {
+    setChecking(true);
+    try {
+      const r = await api.post(`/campaigns/products/${p.id}/check-replies`);
+      toast(`Looked at ${n(r.checked)} new ${r.checked === 1 ? 'email' : 'emails'}: ${n(r.replies)} ${r.replies === 1 ? 'reply' : 'replies'}, ${n(r.automatic)} automatic${r.waiting ? `. ${n(r.waiting)} older emails are still to be checked` : ''}`);
+    } catch (e) { toast(e.message, 'error'); }
+    setChecking(false); onSaved();
+  };
   return (<fieldset disabled={!canEdit} className="settings-grid">
     <section className="panel pad">
       <h2 className="h2">Who it comes from</h2>
@@ -212,6 +227,13 @@ function ProductSettings({ p, canEdit, onSaved }) {
       <div className="row2"><label className="field"><span className="lbl">From name</span><input value={s.fromName} onChange={(e) => set('fromName', e.target.value)} placeholder="Godwill at ApexPredict" /></label>
         <label className="field"><span className="lbl">From address</span><input value={s.fromEmail} onChange={(e) => set('fromEmail', e.target.value)} placeholder="hello@mail.apexpredict.com" /></label></div>
       <label className="field"><span className="lbl">Replies go to</span><input value={s.replyTo} onChange={(e) => set('replyTo', e.target.value)} placeholder="Same as From" /></label>
+      <label className="field"><span className="lbl">Watch this mailbox for replies</span>
+        <select value={s.replyConnectionId} onChange={(e) => set('replyConnectionId', e.target.value)}><option value="">None. I'll mark replies by hand</option>
+          {(ov?.mailboxes || []).map((c) => <option key={c.id} value={c.id}>{c.name}{c.account ? ` (${c.account})` : ''}</option>)}</select>
+        <span className="hint">Pick the Google connection of the mailbox that receives mail for {s.replyTo || s.fromEmail || 'the address above'}. When someone answers, their follow-ups stop within about 2 minutes. Out-of-office messages don't count. ForxFlow looks at who wrote and the subject, never the text.</span></label>
+      {p.settings.replyConnectionId && <div className="row wrap" style={{ marginBottom: 12 }}>
+        <span className="small muted">{p.replyCheck?.failing ? `Not working: ${p.replyCheck.error}` : p.replyCheck?.checkedAt ? `Watching ${p.replyCheck.address || 'the mailbox'}. Last checked ${ago(p.replyCheck.checkedAt)}.` : 'Not checked yet.'}</span>
+        {canEdit && <button type="button" className="btn sm" onClick={checkReplies} disabled={checking || s.replyConnectionId !== p.settings.replyConnectionId}>{checking ? 'Checking…' : 'Check now'}</button>}</div>}
       <label className="field"><span className="lbl">Postal address (shown in every email)</span><input value={s.postalAddress} onChange={(e) => set('postalAddress', e.target.value)} placeholder="Street, City, Country" /><span className="hint">Required by US CAN-SPAM for marketing email.</span></label>
       <div className="row2"><label className="field"><span className="lbl">Company name in footer</span><input value={s.companyName} onChange={(e) => set('companyName', e.target.value)} /></label>
         <label className="field"><span className="lbl">Brand colour</span><input type="color" value={s.brandColor} onChange={(e) => set('brandColor', e.target.value)} /></label></div>
@@ -411,6 +433,7 @@ function ContactDrawer({ id, products, canEdit, onClose, onChanged }) {
         <div><b>{m.productName}</b><div className="small muted"><ShieldCheck size={12} /> {BASIS[m.consentBasis]?.label}{m.consentSource ? ` — ${m.consentSource}` : ''}{m.consentAt ? `, ${new Date(m.consentAt).toLocaleDateString()}` : ''}</div></div>
         <div className="row">{m.status !== 'subscribed' && <span className="badge plain">{m.status === 'pending' ? 'Awaiting confirmation' : 'Unsubscribed'}</span>}
           <select value={m.stage} disabled={!canEdit} aria-label={`Stage in ${m.productName}`} onChange={(e) => act(() => api.patch(`/campaigns/contacts/${c.id}`, { productId: m.productId, stage: e.target.value }), 'Stage updated')}>{Object.entries(STAGE_LABEL).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
+          {canEdit && m.status === 'subscribed' && <button className="btn sm" title="Stops their follow-ups for this product" onClick={() => act(() => api.post(`/campaigns/contacts/${c.id}/replied`, { productId: m.productId }), 'Marked as replied. Follow-ups stopped')}>Replied</button>}
           {canEdit && m.status === 'subscribed' && <button className="btn sm" onClick={() => act(() => api.post(`/campaigns/contacts/${c.id}/unsubscribe`, { productId: m.productId }), 'Unsubscribed')}>Unsubscribe</button>}</div></div>)}
       {canEdit && notIn.length > 0 && <details className="add-mem"><summary className="small">Add to another product</summary>
         <select value={addTo.productId} onChange={(e) => setAddTo({ ...addTo, productId: e.target.value })}><option value="">Choose…</option>{notIn.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select>
