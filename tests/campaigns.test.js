@@ -71,6 +71,32 @@ test('sequences: activation needs ready product + complete emails; audience enro
   assert.equal(act.status, 200, JSON.stringify(act.data));
   assert.equal(act.data.enrolled, 4, 'eve (consent unknown) is not enrolled');
 });
+test('sequences: unfinished starter text cannot go live, on activation or by editing an active sequence', async () => {
+  const ok = { subject: 'Hello', body: 'A finished email. More soon … we promise.' };
+  const s = (await C('/sequences', { productId: wft.id, name: 'Unfinished', settings: { trigger: 'manual' }, steps: [ok] })).data.sequence;
+  const url = `/api/v1/campaigns/sequences/${s.id}`;
+  const activate = () => admin.post(`${url}/status`, { status: 'active' });
+  const unfinished = [
+    [{ subject: 'Hi', body: "Hi there,\n\nI'm reaching out because [Write: why this person, and why now].\n\nBest" }, /Email 2 .*\[Write: why this person, and why now\]/],
+    [{ subject: '[Write: a subject]', body: 'Done' }, /Email 2 .*\[Write: a subject\]/],
+    [{ subject: 'Hi', preheader: '[write: preview]', body: 'Done' }, /Email 2 .*\[write: preview\]/],
+    // Sequences made from the starters before this check existed.
+    [{ subject: 'Hi', body: "Hi there,\r\n\r\nI'm reaching out because …\r\n\r\nBest" }, /Email 2 .*reaching out because …/],
+    [{ subject: 'Re', body: 'Hi there, just floating this back up …' }, /Email 2 .*floating this back up …/],
+  ];
+  for (const [step, message] of unfinished) {
+    assert.equal((await admin.put(url, { steps: [ok, step] })).status, 200, 'drafts can always be saved');
+    const r = await activate();
+    assert.equal(r.status, 400); assert.match(r.data.error, message);
+    assert.equal((await admin.get(url)).data.sequence.status, 'draft');
+  }
+  await admin.put(url, { steps: [ok, { subject: 'Re', body: 'Finished.' }] });
+  assert.equal((await activate()).status, 200);
+  const edit = await admin.put(url, { steps: [ok, { subject: 'Re', body: 'Because [Write: x]' }] });
+  assert.equal(edit.status, 400); assert.match(edit.data.error, /\[Write: x\]/);
+  assert.equal((await admin.get(url)).data.sequence.steps[1].body, 'Finished.', 'the live email is unchanged');
+  await admin.post(`${url}/status`, { status: 'archived' });
+});
 
 let adaMsg;
 test('sending: daily limit, unsubscribe headers, footer, UTM only on own domain, click/open tracking', async () => {

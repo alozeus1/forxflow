@@ -141,6 +141,8 @@ Requests older than 5 minutes or with a wrong signature are rejected with HTTP 4
 | Win back churned users | Stage Churned | They come back or reply |
 | One-off announcement | Everyone in the audience | — |
 
+Starters mark the parts you must write as `[Write: …]`. A sequence can't be activated, and an active one can't be saved, while any are left.
+
 Writing tips (they also protect deliverability):
 - One idea, one link, one clear next step. Short subjects, no ALL CAPS, no "FREE!!!".
 - Personalise with `{{ first_name | there }}` (the part after `|` is used when the field is empty) and `{{ company }}`. Add a button with `[[button: Start free | https://apexpredict.com/start]]`.

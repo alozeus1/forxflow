@@ -10,7 +10,7 @@ import {
   STAGES, BASES, SENDABLE_BASES, normEmail, getProduct, productsIn, productSettings, productSecrets, setProductSecrets, createProduct, updateProduct,
   upsertContact, getContact, setStage, unsubscribe, suppress, enroll, stopEnrollments, markReplied, productEvent, matchesAudience, blockedReason, membership,
 } from '../campaigns/store.js';
-import { buildEmail } from '../campaigns/render.js';
+import { buildEmail, unfinishedText } from '../campaigns/render.js';
 import { sendMessage, tickCampaigns, dailyAllowance, sentLast24h, inSendWindow } from '../campaigns/engine.js';
 import { SENDER_CONNECTORS } from '../campaigns/senders.js';
 
@@ -313,6 +313,13 @@ function cleanSteps(steps) {
       delayHours: Math.max(0, Math.min(24 * 90, Number(s.delayHours ?? (i === 0 ? 0 : 72)) || 0)) };
   });
 }
+/** Real people must never receive starter text that nobody finished writing. */
+function assertFinished(steps) {
+  steps.forEach((st, i) => {
+    const gap = unfinishedText(st);
+    if (gap) throw new HttpError(400, `Email ${i + 1} still has unfinished text: "${gap}". Replace it before this goes to real people.`);
+  });
+}
 function cleanAudience(a = {}) {
   const arr = (v, ok) => (Array.isArray(v) ? v : String(v || '').split(',')).map((x) => String(x).trim().toLowerCase()).filter((x) => x && (!ok || ok.includes(x))).slice(0, 50);
   return { stages: arr(a.stages, STAGES), bases: arr(a.bases, SENDABLE_BASES), tagsAny: arr(a.tagsAny), tagsAll: arr(a.tagsAll), excludeTags: arr(a.excludeTags), countries: arr(a.countries) };
@@ -355,6 +362,7 @@ r.put('/sequences/:id', wrap(async (req, res) => {
   const steps = req.body.steps ? cleanSteps(req.body.steps) : prevSteps;
   // Active sequences can be edited, but steps that people already passed are kept so their position stays valid.
   if (s.status === 'active' && steps.length < prevSteps.length) throw new HttpError(400, 'Pause the sequence before removing emails from it');
+  if (s.status === 'active' && req.body.steps) assertFinished(steps);
   db().prepare('UPDATE cmp_sequences SET name = ?, audience = ?, steps = ?, settings = ?, updated_at = ? WHERE id = ?').run(String(req.body.name || s.name).slice(0, 100),
     JSON.stringify(req.body.audience ? cleanAudience(req.body.audience) : j(s.audience, {})), JSON.stringify(steps), JSON.stringify(req.body.settings ? cleanSeqSettings(req.body.settings) : j(s.settings, {})), now(), s.id);
   audit(req, 'sequence.updated', { workspaceId: s.workspace_id, targetType: 'cmp_sequence', targetId: s.id });
@@ -371,6 +379,7 @@ r.post('/sequences/:id/status', wrap(async (req, res) => {
     const steps = j(s.steps, []);
     const bad = steps.findIndex((st) => !st.subject || !st.body.trim());
     if (!steps.length || bad >= 0) throw new HttpError(400, `Email ${bad + 1 || 1} needs a subject and a body`);
+    assertFinished(steps);
     db().prepare("UPDATE cmp_sequences SET status = 'active', activated_at = COALESCE(activated_at, ?), updated_at = ? WHERE id = ?").run(now(), now(), s.id);
     const fresh = db().prepare('SELECT * FROM cmp_sequences WHERE id = ?').get(s.id);
     const trig = j(s.settings, {}).trigger || 'audience';

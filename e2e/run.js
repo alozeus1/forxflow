@@ -416,6 +416,21 @@ try {
     await insp.getByText('"greeting": "Ada"').waitFor();
   });
 
+  await step('editor: every saved connection is drawn, on every load', async () => {
+    const node = (id, type, x, y, params) => ({ id, type, name: id, position: { x, y }, params });
+    const wf = (await apiCall('POST', '/workflows', { workspaceId: await currentWs(), name: 'Branch lines', definition: {
+      nodes: [node('start', 'core.manual', 60, 200, {}), node('check', 'core.if', 350, 200, { conditions: [{ left: '1', op: 'equals', right: '1' }], combine: 'and' }),
+        node('yes', 'core.set', 640, 120, { fields: [] }), node('no', 'core.set', 640, 300, { fields: [] })],
+      edges: [['start', 'main', 'check'], ['check', 'true', 'yes'], ['check', 'false', 'no']].map(([source, sourceHandle, target]) => ({ id: `e_${target}`, source, sourceHandle, target, targetHandle: 'in0' })),
+    } })).workflow;
+    for (let load = 1; load <= 8; load++) {
+      await page.goto(`${base}/app/workflows/${wf.id}`);
+      await page.locator('.react-flow__node').nth(3).waitFor();
+      await page.waitForTimeout(700); // the lines used to vanish shortly after the first paint
+      assert.equal(await page.locator('.react-flow__edge').count(), 3, `load ${load} draws all three connections`);
+    }
+  });
+
   await step('campaigns: add a product, configure the sender, import contacts with consent', async () => {
     const ws = await currentWs();
     const rs = await apiCall('POST', '/connections', { workspaceId: ws, connector: 'resend', name: 'Resend — growth', data: { apiKey: 're_e2e' } });
@@ -467,6 +482,15 @@ try {
     await page.getByRole('button', { name: /Send a test to/ }).click();
     await page.getByText(/Test sent to godwill@webforxtech.com/).last().waitFor();
     await shot('31-campaign-sequence-editor');
+    page.once('dialog', (d) => d.accept());
+    await page.getByRole('button', { name: 'Activate' }).click();
+    await page.getByText(/Email 2 still has unfinished text: "\[Write: one new reason to reply\]"/).last().waitFor();
+    await page.locator('.step-card').nth(1).click();
+    await page.getByLabel('Message body').fill('Hi {{ first_name | there }}, one more idea: compare our picks with last weekend.');
+    await page.locator('.step-card').nth(2).click();
+    await page.getByLabel('Message body').fill('Hi {{ first_name | there }}, this is my last email. Reply any time.');
+    await page.getByRole('button', { name: 'Save' }).click();
+    await page.getByRole('button', { name: 'Saved' }).waitFor();
     page.once('dialog', (d) => d.accept());
     await page.getByRole('button', { name: 'Activate' }).click();
     await page.getByText(/Active — 3 people started/).last().waitFor();

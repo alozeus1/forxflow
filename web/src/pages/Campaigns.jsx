@@ -393,14 +393,14 @@ function SequenceList({ products, canEdit }) {
   const create = async () => {
     const starters = {
       nurture: { settings: { trigger: 'audience', stopOnConversion: true, stopOnReply: true }, audience: { stages: ['lead', 'subscriber'] }, steps: [
-        { subject: 'Quick question, {{ first_name | there }}', body: 'Hi {{ first_name | there }},\n\nI\'m reaching out because …\n\n[[button: See how it works | PRODUCT_URL]]\n\nBest,\nGodwill', delayHours: 0 },
-        { subject: 'Re: quick question', body: 'Hi {{ first_name | there }}, just floating this back up …', delayHours: 72 },
-        { subject: 'Should I close your file?', body: 'Hi {{ first_name | there }}, I don\'t want to clutter your inbox …', delayHours: 120 }] },
+        { subject: 'Quick question, {{ first_name | there }}', body: 'Hi {{ first_name | there }},\n\nI\'m reaching out because [Write: why this person, and why now].\n\n[[button: See how it works | PRODUCT_URL]]\n\nBest,\nGodwill', delayHours: 0 },
+        { subject: 'Re: quick question', body: 'Hi {{ first_name | there }}, just floating this back up.\n\n[Write: one new reason to reply]', delayHours: 72 },
+        { subject: 'Should I close your file?', body: 'Hi {{ first_name | there }}, I don\'t want to clutter your inbox.\n\n[Write: your last question, and how to reach you later]', delayHours: 120 }] },
       onboarding: { settings: { trigger: 'event:signup', stopOnConversion: false, stopOnReply: false, stopOnStages: ['active'] }, audience: {}, steps: [
-        { subject: 'Welcome to {{ product_name }} 👋', body: 'Hi {{ first_name | there }},\n\nWelcome! Here is the one thing to do first …\n\n[[button: Get started | PRODUCT_URL]]', delayHours: 0 },
-        { subject: 'Did you try this yet?', body: 'Hi {{ first_name | there }}, most people who stick with {{ product_name }} start by …', delayHours: 48 }] },
+        { subject: 'Welcome to {{ product_name }} 👋', body: 'Hi {{ first_name | there }},\n\nWelcome! Here is the one thing to do first:\n\n[Write: the first step in your app]\n\n[[button: Get started | PRODUCT_URL]]', delayHours: 0 },
+        { subject: 'Did you try this yet?', body: 'Hi {{ first_name | there }}, most people who stick with {{ product_name }} start by [Write: the action that helps new users most].', delayHours: 48 }] },
       winback: { settings: { trigger: 'audience', stopOnConversion: true, stopOnReply: true }, audience: { stages: ['churned'] }, steps: [
-        { subject: 'We miss you, {{ first_name | there }}', body: 'Hi {{ first_name | there }}, a lot has changed in {{ product_name }} since you left …', delayHours: 0 }] },
+        { subject: 'We miss you, {{ first_name | there }}', body: 'Hi {{ first_name | there }}, a lot has changed in {{ product_name }} since you left:\n\n[Write: two or three real improvements]', delayHours: 0 }] },
       broadcast: { settings: { trigger: 'audience' }, audience: {}, steps: [{ subject: '', body: '', delayHours: 0 }] },
     }[f.kind];
     const p = products.find((x) => x.id === f.productId);

@@ -142,7 +142,7 @@ AWS MCP notes for the instructor:
 Before class, create a training product with **Test mode** set to your own address, so nothing reaches real people. Walk through:
 1. The four consent reasons. *Unknown* is never emailed.
 2. Import three classmates.
-3. The Lead follow-up starter.
+3. The Lead follow-up starter. Fill in every `[Write: …]`; press Activate with one left to show that ForxFlow refuses.
 4. **Send a test.**
 5. Activate, then **Send now**.
 6. Open the Results tab.
