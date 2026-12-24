@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, Link } from 'react-router-dom';
 import { ReactFlow, ReactFlowProvider, Background, Controls, MiniMap, Handle, Position, useReactFlow } from '@xyflow/react';
 import { ChevronLeft, Play, Save, Search, Trash2, Copy, Settings2, History, Download, MoreHorizontal, Plus, TriangleAlert, Radio, Rows3, Network, CircleHelp, Power } from 'lucide-react';
-import { api, useApp, useToast, AppIcon, Toggle, Fields, Modal, Json, StatusBadge, CopyRow, dur, ago, humanizeError, sortConnectorsForUsers } from '../lib.jsx';
+import { api, useApp, useToast, AppIcon, Toggle, Fields, Modal, Json, StatusBadge, CopyRow, dur, ago, humanizeError, sortConnectorsForUsers, collectUpstreamFields } from '../lib.jsx';
 import { ConnectionModal } from './Connections.jsx';
 
 const uid = () => 'n_' + Math.random().toString(36).slice(2, 9);
@@ -142,6 +142,7 @@ function EditorInner({ id }) {
         api.get(`/workflows?workspaceId=${r.workflow.workspaceId}`).then((d) => setWorkflows(d.workflows.filter((w) => w.id !== id)));
         const last = await api.get(`/executions?workspaceId=${r.workflow.workspaceId}&workflowId=${id}&limit=1`);
         if (last.executions[0]) setRun((await api.get(`/executions/${last.executions[0].id}`)).execution);
+        else setRun(null);
       } catch (e) { toast(e.message, 'error'); nav('/app/workflows'); }
     })();
   }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -304,7 +305,7 @@ function EditorInner({ id }) {
           });
           setSelected(nid);
         }} />}
-        {selNode && <Inspector key={selNode.id} wsId={ws.id} node={selNode} nt={types[selNode.type]} canEdit={canEdit} run={runStates[selNode.id]} runMeta={run}
+        {selNode && <Inspector key={selNode.id} wsId={ws.id} node={selNode} edges={def.edges} nt={types[selNode.type]} canEdit={canEdit} run={runStates[selNode.id]} runMeta={run}
           webhook={webhooks.find((w) => w.nodeId === selNode.id)} wfId={id} connections={connections} workflows={workflows} dirty={dirty}
           onChange={(patch) => updateNode(selNode.id, patch)} onClose={() => setSelected(null)}
           onDelete={() => { change((d) => { d.nodes = d.nodes.filter((n) => n.id !== selNode.id); d.edges = d.edges.filter((e) => e.source !== selNode.id && e.target !== selNode.id); return d; }); setSelected(null); }}
@@ -392,12 +393,13 @@ function StepPicker({ triggers, onPick, onClose }) {
 }
 
 // ---------- inspector ----------
-function Inspector({ wsId, node, nt, canEdit, run, runMeta, webhook, wfId, connections, workflows, dirty, onChange, onClose, onDelete, onDuplicate, onNewConnection, onSave, onRunFinished }) {
+function Inspector({ wsId, node, edges, nt, canEdit, run, runMeta, webhook, wfId, connections, workflows, dirty, onChange, onClose, onDelete, onDuplicate, onNewConnection, onSave, onRunFinished }) {
   const { connectorById } = useApp();
   const toast = useToast();
   const [tab, setTab] = useState(run?.status === 'error' ? 'data' : 'params');
   const [listening, setListening] = useState(false);
   useEffect(() => { if (run?.status === 'error') setTab('data'); }, [run?.status, runMeta?.id]);
+  const availableFields = useMemo(() => collectUpstreamFields(node.id, edges, runMeta), [node.id, edges, runMeta]);
   if (!nt) return <aside className="inspector"><div className="ib">Unknown node type <code>{node.type}</code>. Delete it or install the connector.</div></aside>;
   const needConn = needsConnection(nt, connectorById);
   const apps = authApps(nt);
@@ -414,25 +416,6 @@ function Inspector({ wsId, node, nt, canEdit, run, runMeta, webhook, wfId, conne
     setListening(false);
   };
   const testPoll = async () => { try { if (dirty) await onSave(); const r = await api.post(`/workflows/${wfId}/test-trigger`, { nodeId: node.id }); toast(r.message); } catch (e) { toast(e.message, 'error'); } };
-  const availableFields = useMemo(() => {
-    const out = [];
-    const seen = new Set();
-    const walk = (o, p) => {
-      if (out.length >= 28 || !o || typeof o !== 'object') return;
-      for (const [k, v] of Object.entries(o)) {
-        const path = p ? `${p}.${k}` : k;
-        if (v && typeof v === 'object' && !Array.isArray(v)) walk(v, path);
-        else if (!seen.has(path)) {
-          seen.add(path);
-          out.push({ label: path, expr: `{{ $json.${path} }}`, sample: Array.isArray(v) ? `[${v.length} items]` : v });
-        }
-      }
-    };
-    const first = runMeta?.state?.nodes && Object.values(runMeta.state.nodes).find((n) => n.outputs?.main?.[0]);
-    if (first?.outputs?.main?.[0]?.json) walk(first.outputs.main[0].json, '');
-    out.push({ label: 'Today (date)', expr: '{{ $today }}', sample: new Date().toISOString().slice(0, 10) });
-    return out;
-  }, [runMeta]);
   return (
     <aside className="inspector" aria-label="Step settings">
       <div className="ih">
@@ -465,7 +448,7 @@ function Inspector({ wsId, node, nt, canEdit, run, runMeta, webhook, wfId, conne
           {nt.triggerKind === 'poll' && <button type="button" className="btn sm" style={{ marginBottom: 14 }} onClick={testPoll}>Test connection to this source</button>}
           {nt.triggerKind === 'schedule' && <p className="hint" style={{ marginBottom: 12 }}>Runs only while the workflow is active.</p>}
           <Fields fields={nt.fields.filter((f) => f.key !== 'token')} values={node.params} onChange={(params) => onChange({ params })} ctx={{ workflows, connections, workspaceId: wsId, credentialId: node.credentialId, params: node.params, availableFields }} />
-          <ExpressionHelp run={runMeta} />
+          <ExpressionHelp fields={availableFields} />
         </fieldset>)}
         {tab === 'settings' && (<fieldset disabled={!canEdit} style={{ border: 0, padding: 0, margin: 0 }}>
           {nt.kind === 'trigger' ? <p className="muted small">Triggers have no retry settings. Use the workflow settings to choose an error workflow.</p> : (<>
@@ -553,13 +536,8 @@ function NodeData({ run, runMeta }) {
   );
 }
 
-function ExpressionHelp({ run }) {
+function ExpressionHelp({ fields = [] }) {
   const [open, setOpen] = useState(false);
-  const fields = useMemo(() => {
-    const first = run?.state?.nodes && Object.values(run.state.nodes).find((n) => n.outputs?.main?.[0]);
-    const out = []; const walk = (o, p) => { if (out.length > 40 || !o || typeof o !== 'object') return; for (const [k, v] of Object.entries(o)) { const path = p ? `${p}.${k}` : k; if (v && typeof v === 'object' && !Array.isArray(v)) walk(v, path); else out.push(path); } };
-    walk(first?.outputs?.main?.[0]?.json, ''); return out;
-  }, [run]);
   return (
     <div style={{ marginTop: 6, borderTop: '1px solid var(--line-2)', paddingTop: 12 }}>
       <button type="button" className="btn ghost sm" onClick={() => setOpen(!open)} aria-expanded={open}><CircleHelp size={14} /> Using data from earlier steps</button>
@@ -572,7 +550,7 @@ function ExpressionHelp({ run }) {
           <li><code>{'{{ $vars.FORGEJO_TOKEN }}'}</code> — a workspace variable</li>
           <li><code>{'{{ $fn.formatDate($now, "DD/MM/YYYY") }}'}</code>, <code>{'{{ $today }}'}</code></li>
         </ul>
-        {fields.length > 0 && <><p>Fields seen in the last run's trigger (click to copy):</p><div className="row wrap" style={{ gap: 4, marginTop: 4 }}>{fields.map((f) => <button key={f} type="button" className="badge plain" style={{ border: 0, cursor: 'pointer', fontFamily: 'var(--mono)' }} onClick={() => navigator.clipboard?.writeText(`{{ $json.${f} }}`)}>{f}</button>)}</div></>}
+        {fields.length > 0 && <><p>Fields from the previous step's last run (click to copy):</p><div className="row wrap" style={{ gap: 4, marginTop: 4 }}>{fields.map((f) => <button key={f.expr} type="button" className="badge plain" style={{ border: 0, cursor: 'pointer', fontFamily: 'var(--mono)' }} onClick={() => navigator.clipboard?.writeText(f.expr)}>{f.label}</button>)}</div></>}
       </div>}
     </div>
   );

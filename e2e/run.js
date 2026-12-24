@@ -90,6 +90,21 @@ try {
     await page.getByRole('tab', { name: /Data/ }).click();
     await page.getByText(/"result": "[0-9a-f]{64}"/).last().waitFor();
   });
+  await step('editor: field labels stay tied to inputs when Insert data is shown', async () => {
+    const insp = page.locator('.inspector');
+    await insp.getByRole('tab', { name: 'Setup' }).click();
+    await insp.getByRole('button', { name: /Insert data into Value/ }).waitFor();
+    const valInput = insp.getByRole('textbox', { name: 'Value', exact: true });
+    await valInput.waitFor();
+    const byLabel = insp.getByLabel('Value', { exact: true });
+    assert.equal(await byLabel.inputValue(), await valInput.inputValue(), 'label resolves to Value textbox');
+    const labelHasButton = await insp.locator('label.lbl', { hasText: /^Value$/ }).evaluate((el) => !!el.querySelector('button'));
+    assert.equal(labelHasButton, false, 'Insert data button must not live inside <label>');
+    await insp.locator('label.lbl', { hasText: /^Value$/ }).click();
+    const focusedId = await page.evaluate(() => document.activeElement?.id);
+    const valId = await valInput.getAttribute('id');
+    assert.ok(valId && focusedId === valId, 'clicking label focuses its input');
+  });
   await step('editor: drag a node from the palette onto the canvas', async () => {
     const before = await page.locator('.react-flow__node').count();
     await page.getByPlaceholder('Search apps and actions').fill('wait');
@@ -325,6 +340,80 @@ try {
     await page.getByText(/1 item/).first().waitFor();
     const last = mock.calls.filter((c) => c.path === '/demo/messages').pop();
     assert.equal(last.body.channel, 'C2'); assert.equal(last.body.text, 'Deploy finished for team'); assert.equal(last.body.priority, 2);
+  });
+
+  await step('editor: Insert data offers only directly connected upstream fields across branches and resolves non-identifier keys', async () => {
+    const ws = await currentWs();
+    const wf = (await apiCall('POST', '/workflows', {
+      workspaceId: ws,
+      name: 'Upstream data picker test',
+      definition: {
+        nodes: [
+          { id: 'n_start', type: 'core.manual', name: 'Start', position: { x: 60, y: 200 }, params: { sampleInput: { startOnly: 'from-start', route: 'yes' } } },
+          { id: 'n_branch', type: 'core.if', name: 'Route check', position: { x: 320, y: 200 }, params: { conditions: [{ left: '{{ $json.route }}', op: 'equals', right: 'yes' }], combine: 'and' } },
+          { id: 'n_shape', type: 'core.set', name: 'Shape profile', position: { x: 600, y: 120 }, params: { keepOthers: false, fields: [{ name: 'first-name', value: 'Ada' }, { name: 'stepTwoOnly', value: 'beta-42' }] } },
+          { id: 'n_final', type: 'core.set', name: 'Build greeting', position: { x: 880, y: 120 }, params: { keepOthers: false, fields: [{ name: 'greeting', value: 'placeholder' }] } },
+          { id: 'n_untaken', type: 'core.set', name: 'Untaken branch', position: { x: 600, y: 310 }, params: { keepOthers: false, fields: [{ name: 'fallbackVal', value: 'never' }] } },
+          { id: 'n_after_untaken', type: 'core.set', name: 'After untaken', position: { x: 880, y: 310 }, params: { keepOthers: false, fields: [{ name: 'neverRan', value: 'none' }] } },
+        ],
+        edges: [
+          { id: 'e1', source: 'n_start', sourceHandle: 'main', target: 'n_branch', targetHandle: 'in0' },
+          { id: 'e2', source: 'n_branch', sourceHandle: 'true', target: 'n_shape', targetHandle: 'in0' },
+          { id: 'e3', source: 'n_shape', sourceHandle: 'main', target: 'n_final', targetHandle: 'in0' },
+          { id: 'e4', source: 'n_branch', sourceHandle: 'false', target: 'n_untaken', targetHandle: 'in0' },
+          { id: 'e5', source: 'n_untaken', sourceHandle: 'main', target: 'n_after_untaken', targetHandle: 'in0' },
+        ],
+      },
+    })).workflow;
+    await page.goto(`${base}/app/workflows/${wf.id}`);
+    await page.locator('.react-flow__node', { hasText: 'Build greeting' }).waitFor();
+    await page.getByRole('button', { name: 'Run', exact: true }).click();
+    await page.getByRole('button', { name: 'Run now' }).click();
+    await page.getByText(/Run succeeded/).last().waitFor();
+
+    const insp = page.locator('.inspector');
+    // Untaken branch (connected to false handle with 0 output items) must not offer fields from true branch or earlier steps.
+    await page.locator('.react-flow__node', { hasText: 'Untaken branch' }).click();
+    await insp.getByRole('textbox', { name: 'Value', exact: true }).waitFor();
+    assert.equal(await insp.getByRole('button', { name: /Insert data/ }).count(), 0, 'untaken branch offers no fields');
+
+    // Step after an unrun/skipped upstream step must not offer fields either.
+    await page.locator('.react-flow__node', { hasText: 'After untaken' }).click();
+    await insp.getByRole('textbox', { name: 'Value', exact: true }).waitFor();
+    assert.equal(await insp.getByRole('button', { name: /Insert data/ }).count(), 0, 'step after unrun upstream offers no fields');
+
+    // Step 3 (connected to true branch of Route check) sees Start's routed fields, not downstream fields.
+    await page.locator('.react-flow__node', { hasText: 'Shape profile' }).click();
+    await insp.getByRole('button', { name: /Insert data into Value/ }).first().click();
+    const shapePop = insp.getByRole('listbox', { name: 'Insert data from previous step' });
+    await shapePop.waitFor();
+    const shapeOpts = await shapePop.locator('[role="option"] code').allInnerTexts();
+    assert.ok(shapeOpts.includes('startOnly') && shapeOpts.includes('route'), `Shape profile sees true-branch upstream fields: ${shapeOpts}`);
+    assert.ok(!shapeOpts.includes('first-name') && !shapeOpts.includes('stepTwoOnly') && !shapeOpts.includes('greeting'), `Shape profile excludes own/downstream fields: ${shapeOpts}`);
+    await page.keyboard.press('Escape');
+
+    // Step 4 (Build greeting) connects directly to Shape profile: must see only Shape profile's fields, not Start's.
+    await page.locator('.react-flow__node', { hasText: 'Build greeting' }).click();
+    const valInput = insp.getByRole('textbox', { name: 'Value', exact: true });
+    await valInput.fill('');
+    await insp.getByRole('button', { name: /Insert data into Value/ }).click();
+    const finalPop = insp.getByRole('listbox', { name: 'Insert data from previous step' });
+    await finalPop.waitFor();
+    const finalOpts = await finalPop.locator('[role="option"] code').allInnerTexts();
+    assert.ok(finalOpts.includes('first-name') && finalOpts.includes('stepTwoOnly'), `Build greeting sees Shape profile fields: ${finalOpts}`);
+    assert.ok(!finalOpts.includes('startOnly') && !finalOpts.includes('route') && !finalOpts.includes('greeting'), `Build greeting excludes Step 1 & own fields: ${finalOpts}`);
+
+    // Pick the non-identifier field "first-name", confirm bracket notation, save, run, and verify runtime resolution.
+    await finalPop.getByRole('option', { name: /first-name/ }).click();
+    assert.equal(await valInput.inputValue(), '{{ $json["first-name"] }}', 'non-identifier key uses bracket notation');
+    await page.getByRole('button', { name: 'Save' }).click();
+    await page.getByText(/Saved — version/).last().waitFor();
+    await page.getByRole('button', { name: 'Run', exact: true }).click();
+    await page.getByRole('button', { name: 'Run now' }).click();
+    await page.getByText(/Run succeeded/).last().waitFor();
+    await page.locator('.react-flow__node', { hasText: 'Build greeting' }).click();
+    await insp.getByRole('tab', { name: /Data/ }).click();
+    await insp.getByText('"greeting": "Ada"').waitFor();
   });
 
   await step('campaigns: add a product, configure the sender, import contacts with consent', async () => {
