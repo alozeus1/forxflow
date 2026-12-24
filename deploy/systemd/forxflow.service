@@ -1,0 +1,42 @@
+[Unit]
+Description=ForxFlow automation platform (Web Forx Technology Limited)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=forxflow
+Group=forxflow
+WorkingDirectory=/opt/forxflow
+EnvironmentFile=/etc/forxflow/forxflow.env
+Environment=FORXFLOW_DATA_DIR=/var/lib/forxflow FORXFLOW_WEB_DIST=/opt/forxflow/web/dist NODE_ENV=production
+ExecStart=/usr/bin/node /opt/forxflow/server/src/index.js
+Restart=always
+RestartSec=3
+TimeoutStopSec=35
+KillSignal=SIGTERM
+LimitNOFILE=65536
+# --- hardening ---
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+LockPersonality=true
+RestrictRealtime=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+ReadWritePaths=/var/lib/forxflow
+UMask=0077
+MemoryMax=2G
+
+[Install]
+WantedBy=multi-user.target

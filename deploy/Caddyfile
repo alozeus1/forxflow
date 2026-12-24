@@ -1,0 +1,24 @@
+{
+	email {$ACME_EMAIL}
+}
+
+{$FORXFLOW_DOMAIN} {
+	encode zstd gzip
+	# Metrics stay internal (scrape from the host or set FORXFLOW_METRICS_TOKEN).
+	@metrics path /metrics
+	respond @metrics 404
+	reverse_proxy forxflow:5680 {
+		header_up X-Forwarded-Proto {scheme}
+		transport http {
+			read_timeout 330s
+		}
+	}
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		-Server
+	}
+	log {
+		output stdout
+		format json
+	}
+}

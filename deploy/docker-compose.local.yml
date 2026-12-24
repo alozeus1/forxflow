@@ -1,0 +1,40 @@
+# ForxFlow on your laptop (Docker Desktop) — for testing only.
+#   cp deploy/.env.local.example deploy/.env.local   (then paste a generated key into it)
+#   docker compose -f deploy/docker-compose.local.yml --env-file deploy/.env.local up -d --build
+# Open http://localhost:5680 (ForxFlow) and http://localhost:8025 (Mailpit: every test email lands here).
+# Optional: add  --profile notify  to also start Apprise (notification gateway) on http://localhost:8000.
+name: forxflow-local
+services:
+  forxflow:
+    build: { context: .., dockerfile: Dockerfile }
+    image: forxflow:local
+    restart: unless-stopped
+    env_file: .env.local
+    environment:
+      FORXFLOW_DATA_DIR: /data
+      FORXFLOW_PUBLIC_URL: http://localhost:5680
+    ports: ["127.0.0.1:5680:5680"]      # only reachable from this computer
+    volumes: [forxflow-local-data:/data]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 1g
+
+  # Mailpit: a fake mail server with a web inbox. Nothing it receives is delivered to the internet.
+  mailpit:
+    image: axllent/mailpit:latest
+    restart: unless-stopped
+    ports: ["127.0.0.1:8025:8025"]      # web inbox; SMTP (1025) stays inside the compose network
+
+  apprise:
+    profiles: [notify]
+    image: caronc/apprise:latest
+    restart: unless-stopped
+    environment: { APPRISE_STATEFUL_MODE: simple, APPRISE_WORKER_COUNT: "1" }
+    ports: ["127.0.0.1:8000:8000"]
+    volumes: [apprise-config:/config]
+
+volumes:
+  forxflow-local-data:
+  apprise-config:

@@ -1,0 +1,11 @@
+# Continuous SQLite replication to S3 (point-in-time restore). Uses the instance role on EC2 when no keys are set.
+dbs:
+  - path: /data/forxflow.db
+    replicas:
+      - type: s3
+        bucket: ${LITESTREAM_S3_BUCKET}
+        path: ${LITESTREAM_S3_PATH}
+        region: ${AWS_REGION}
+        retention: 720h
+        sync-interval: 10s
+# Restore:  litestream restore -o /data/forxflow.db s3://BUCKET/PATH   (with ForxFlow stopped)

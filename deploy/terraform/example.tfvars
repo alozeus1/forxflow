@@ -1,0 +1,11 @@
+region             = "us-east-1"
+environment        = "prod"
+vpc_id             = "vpc-0123456789abcdef0"
+private_subnet_id  = "subnet-0aaaaaaaaaaaaaaaa"
+public_subnet_ids  = ["subnet-0bbbbbbbbbbbbbbbb", "subnet-0cccccccccccccccc"]
+domain_name        = "flow.webforxtech.com"
+route53_zone_id    = "Z0123456789ABCDEFGHIJ"
+instance_type      = "t3.medium"
+image_tag          = "1.0.0"
+egress_allow_hosts = "git.webforxtech.internal,mattermost.edusuc.us"
+alarm_email        = "admin@webforxtech.com"

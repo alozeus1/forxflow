@@ -1,0 +1,12 @@
+node_modules
+web/node_modules
+web/dist
+data
+.git
+e2e/screenshots
+*.db
+*.db-*
+.env
+.env.*
+!.env.example
+deploy/terraform/.terraform

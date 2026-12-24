@@ -1,0 +1,95 @@
+# Forgejo Actions version of .github/workflows/ci.yml (runner label "docker" with Docker-in-Docker + Chrome; adjust labels to your runner).
+# Pin third-party actions to commit SHAs in your fork (Dependabot/Renovate can keep them current).
+name: ci
+on:
+  push: { branches: [main] }
+  pull_request:
+permissions:
+  contents: read
+concurrency: { group: "ci-${{ github.ref }}", cancel-in-progress: true }
+
+jobs:
+  test:
+    runs-on: docker
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: "package-lock.json\nweb/package-lock.json" }
+      - run: npm ci
+      - run: npm ci --prefix web
+      - run: npm run build:web
+      - name: Unit, API, connector, MCP and security tests
+        run: npm test
+      - name: Browser end-to-end tests (Chrome)
+        run: FORXFLOW_WEB_DIST=$PWD/web/dist CHROME_PATH=$(which google-chrome) npm run test:e2e
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: e2e-screenshots, path: e2e/screenshots }
+
+  security:
+    runs-on: docker
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Dependency audit (production deps, fail on high/critical)
+        run: |
+          npm ci && npm audit --omit=dev --audit-level=high
+          npm ci --prefix web && npm audit --prefix web --omit=dev --audit-level=high
+      - name: Secret scan (gitleaks)
+        run: docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:latest detect --source /repo --redact --exit-code 1
+      - name: Filesystem / IaC / misconfiguration scan (Trivy)
+        run: docker run --rm -v "$PWD:/src" aquasec/trivy:latest fs --scanners vuln,secret,misconfig --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 /src
+      - name: Terraform fmt + validate
+        run: |
+          docker run --rm -v "$PWD/deploy/terraform:/tf" -w /tf hashicorp/terraform:latest fmt -check -recursive
+          docker run --rm -v "$PWD/deploy/terraform:/tf" -w /tf hashicorp/terraform:latest init -backend=false -input=false
+          docker run --rm -v "$PWD/deploy/terraform:/tf" -w /tf hashicorp/terraform:latest validate
+      - name: Terraform policy scan (Checkov)
+        run: docker run --rm -v "$PWD/deploy/terraform:/tf" bridgecrew/checkov:latest -d /tf --quiet --compact --soft-fail-on LOW
+
+  image:
+    needs: [test, security]
+    runs-on: docker
+    permissions: { contents: read, id-token: write }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build -t forxflow:${{ github.sha }} .
+      - name: Scan image (Trivy) — block on fixable HIGH/CRITICAL
+        run: docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:latest image --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 forxflow:${{ github.sha }}
+      - name: AWS credentials (OIDC — no long-lived keys)
+        if: github.ref == 'refs/heads/main'
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - name: Push to ECR
+        if: github.ref == 'refs/heads/main'
+        run: |
+          REPO=${{ vars.ECR_REPOSITORY_URL }}
+          aws ecr get-login-password | docker login --username AWS --password-stdin "${REPO%%/*}"
+          docker tag forxflow:${{ github.sha }} "$REPO:${{ github.sha }}"
+          docker push "$REPO:${{ github.sha }}"
+
+  deploy:
+    needs: image
+    if: github.ref == 'refs/heads/main'
+    runs-on: docker
+    environment: production   # add required reviewers on this environment for a manual approval gate
+    permissions: { contents: read, id-token: write }
+    steps:
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - name: Backup, switch image, restart, verify (SSM — no SSH)
+        run: |
+          IMAGE="${{ vars.ECR_REPOSITORY_URL }}:${{ github.sha }}"
+          CMD_ID=$(aws ssm send-command --instance-ids "${{ vars.FORXFLOW_INSTANCE_ID }}" --document-name AWS-RunShellScript \
+            --comment "forxflow deploy ${{ github.sha }}" \
+            --parameters "commands=[\"set -e\",\"docker exec forxflow node server/src/cli.js backup /data/pre-deploy-${{ github.sha }}.db\",\"cp /etc/forxflow/image.env /etc/forxflow/image.env.prev\",\"echo FORXFLOW_IMAGE=$IMAGE > /etc/forxflow/image.env\",\"systemctl restart forxflow\",\"for i in \$(seq 1 30); do curl -fs http://127.0.0.1:5680/readyz && exit 0; sleep 2; done; cp /etc/forxflow/image.env.prev /etc/forxflow/image.env; systemctl restart forxflow; exit 1\"]" \
+            --query Command.CommandId --output text)
+          aws ssm wait command-executed --command-id "$CMD_ID" --instance-id "${{ vars.FORXFLOW_INSTANCE_ID }}"
+          aws ssm get-command-invocation --command-id "$CMD_ID" --instance-id "${{ vars.FORXFLOW_INSTANCE_ID }}" --query Status --output text

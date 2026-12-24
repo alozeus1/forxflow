@@ -1,0 +1,16 @@
+node_modules/
+web/node_modules/
+web/dist/
+data/
+e2e/screenshots/
+*.db
+*.db-shm
+*.db-wal
+.env
+.encryption-key
+deploy/terraform/.terraform/
+deploy/terraform/*.tfstate*
+deploy/terraform/*.tfvars
+!deploy/terraform/example.tfvars
+!tests/fixtures/pieces/*/node_modules/
+deploy/.env.local

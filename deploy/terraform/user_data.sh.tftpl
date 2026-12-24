@@ -1,0 +1,93 @@
+#!/bin/bash
+# ForxFlow instance bootstrap (Amazon Linux 2023). Rendered by Terraform templatefile().
+set -euo pipefail
+exec > >(tee /var/log/forxflow-bootstrap.log) 2>&1
+
+dnf -y update
+dnf -y install docker amazon-cloudwatch-agent
+systemctl enable --now docker
+
+# ---- data volume (attached as /dev/sdf; NVMe name resolved by volume id) ----
+VOL_ID="${data_volume_id}"
+DEV="/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_$${VOL_ID//-/}"
+for i in $(seq 1 60); do [ -e "$DEV" ] && break; sleep 5; done
+if ! blkid "$DEV" >/dev/null 2>&1; then mkfs.xfs "$DEV"; fi
+mkdir -p /var/lib/forxflow
+grep -q "/var/lib/forxflow" /etc/fstab || echo "$DEV /var/lib/forxflow xfs defaults,nofail,noatime 0 2" >> /etc/fstab
+mount -a
+chown 1000:1000 /var/lib/forxflow && chmod 700 /var/lib/forxflow
+
+# ---- runtime config (secret is fetched at every start into tmpfs; never written to persistent disk) ----
+mkdir -p /etc/forxflow
+cat > /etc/forxflow/forxflow.env <<ENV
+FORXFLOW_PUBLIC_URL=${public_url}
+FORXFLOW_TRUST_PROXY=${vpc_cidr}
+FORXFLOW_EGRESS_ALLOW_HOSTS=${egress_allow}
+FORXFLOW_EXECUTION_RETENTION_DAYS=30
+AWS_REGION=${region}
+ENV
+cat > /usr/local/bin/forxflow-secrets <<'SH'
+#!/bin/bash
+set -euo pipefail
+install -d -m 700 /run/forxflow
+KEY=$(aws secretsmanager get-secret-value --region "${region}" --secret-id "${secret_arn}" --query SecretString --output text)
+umask 077; echo "FORXFLOW_ENCRYPTION_KEYS=$KEY" > /run/forxflow/secret.env
+aws ecr get-login-password --region "${region}" | docker login --username AWS --password-stdin "${registry}"
+SH
+chmod 700 /usr/local/bin/forxflow-secrets
+# The image to run; CI updates this file through SSM and restarts the service to deploy.
+[ -f /etc/forxflow/image.env ] || echo "FORXFLOW_IMAGE=${image}" > /etc/forxflow/image.env
+
+cat > /etc/systemd/system/forxflow.service <<'UNIT'
+[Unit]
+Description=ForxFlow container
+After=docker.service network-online.target
+Requires=docker.service
+[Service]
+EnvironmentFile=/etc/forxflow/image.env
+Restart=always
+RestartSec=5
+TimeoutStopSec=40
+ExecStartPre=/usr/local/bin/forxflow-secrets
+ExecStartPre=-/usr/bin/docker rm -f forxflow
+ExecStartPre=/usr/bin/docker pull $${FORXFLOW_IMAGE}
+ExecStart=/usr/bin/docker run --name forxflow --rm -p 5680:5680 \
+  --env-file /etc/forxflow/forxflow.env --env-file /run/forxflow/secret.env \
+  -v /var/lib/forxflow:/data --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges \
+  --memory 3g --pids-limit 512 \
+  --log-driver awslogs --log-opt awslogs-region=${region} --log-opt awslogs-group=${log_group} --log-opt awslogs-stream=app \
+  $${FORXFLOW_IMAGE}
+ExecStop=/usr/bin/docker stop -t 35 forxflow
+[Install]
+WantedBy=multi-user.target
+UNIT
+
+# ---- Litestream: continuous SQLite backup to S3 (instance role auth) ----
+cat > /etc/forxflow/litestream.yml <<'LS'
+dbs:
+  - path: /data/forxflow.db
+    replicas:
+      - type: s3
+        bucket: ${backup_bucket}
+        path: forxflow
+        region: ${region}
+        retention: 720h
+        sync-interval: 10s
+LS
+cat > /etc/systemd/system/forxflow-backup.service <<'UNIT'
+[Unit]
+Description=ForxFlow Litestream replication
+After=forxflow.service
+Requires=docker.service
+[Service]
+Restart=always
+RestartSec=10
+ExecStartPre=-/usr/bin/docker rm -f forxflow-litestream
+ExecStart=/usr/bin/docker run --name forxflow-litestream --rm -v /var/lib/forxflow:/data -v /etc/forxflow/litestream.yml:/etc/litestream.yml:ro litestream/litestream:0.3.13 replicate
+ExecStop=/usr/bin/docker stop forxflow-litestream
+[Install]
+WantedBy=multi-user.target
+UNIT
+
+systemctl daemon-reload
+systemctl enable --now forxflow forxflow-backup

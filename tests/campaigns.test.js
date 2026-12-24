@@ -1,0 +1,257 @@
+// Campaigns: products, consent-aware contacts, sequences, sending (Resend + SES/SigV4), tracking, attribution,
+// unsubscribe (one-click), bounces/complaints (Resend Svix + SNS signatures), lead forms with double opt-in,
+// workflow steps/triggers, MCP tools, permissions and erasure.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import { startServer, startMock, client, apiKeyClient, setupAdmin, N, E, sleep } from './helpers.js';
+
+let srv; let mock; let admin; let team; let config;
+before(async () => {
+  mock = await startMock();
+  srv = await startServer({ FORXFLOW_PROVIDER_OVERRIDES: '' });
+  ({ config } = await import('../server/src/config.js'));
+  config.providerOverrides = { 'https://api.resend.com': `${mock.base}/resend`, 'https://email.us-east-1.amazonaws.com': `${mock.base}/ses`, 'https://sns.us-east-1.amazonaws.com': `${mock.base}/sns` };
+  admin = client(srv.base);
+  ({ team } = await setupAdmin(admin));
+});
+after(async () => { await srv.stop(); await mock.close(); });
+
+const C = (p, b) => admin.post(`/api/v1/campaigns${p}`, { workspaceId: team.id, ...b });
+const anyWindow = { start: 0, end: 24, days: [0, 1, 2, 3, 4, 5, 6] };
+const signEvent = (secret, body, ts = Math.floor(Date.now() / 1000)) => ({ 'x-forxflow-timestamp': String(ts), 'x-forxflow-signature': `sha256=${crypto.createHmac('sha256', secret).update(`${ts}.${body}`).digest('hex')}`, 'content-type': 'application/json' });
+const lastResend = () => mock.state.resend[mock.state.resend.length - 1];
+const hrefs = (html) => [...html.matchAll(/href="([^"]+)"/g)].map((m) => m[1]);
+
+let wft; let wftSecret; let seq;
+test('products: readiness checks, sender connection, settings validation', async () => {
+  const r = await C('/products', { name: 'WFT Connect', url: 'https://wftconnect.com' });
+  assert.equal(r.status, 201, JSON.stringify(r.data));
+  wft = r.data.product; wftSecret = r.data.eventSecret;
+  assert.equal(wft.ready.ok, false);
+  assert.ok(wft.ready.problems.some((x) => /postal address/.test(x)));
+  assert.deepEqual(wft.settings.allowedOrigins, ['https://wftconnect.com']);
+  assert.match(wft.endpoints.events, new RegExp(`/e/${wft.id}$`));
+  const rs = await admin.post('/api/v1/connections', { workspaceId: team.id, connector: 'resend', name: 'Resend', data: { apiKey: 're_test' } });
+  const bad = await admin.patch(`/api/v1/campaigns/products/${wft.id}`, { settings: { senderConnectionId: 'nope' } });
+  assert.equal(bad.status, 400);
+  assert.equal((await admin.patch(`/api/v1/campaigns/products/${wft.id}`, { settings: { sendWindow: { start: 18, end: 9 } } })).status, 400);
+  const ok = await admin.patch(`/api/v1/campaigns/products/${wft.id}`, { settings: { senderConnectionId: rs.data.connection.id, fromName: 'WFT Connect', fromEmail: 'growth@wftconnect.com', replyTo: 'hello@wftconnect.com',
+    postalAddress: '12 Example Road, Igando, Lagos, Nigeria', sendWindow: anyWindow, warmup: { enabled: false }, dailyLimit: 3 } });
+  assert.equal(ok.status, 200, JSON.stringify(ok.data)); assert.equal(ok.data.product.ready.ok, true);
+});
+
+test('contacts: CSV import requires a consent basis, skips bad rows, merges tags; unknown basis is never mailable', async () => {
+  const noBasis = await C('/contacts/import', { productId: wft.id, csv: 'email\na@x.io' });
+  assert.equal(noBasis.status, 400);
+  const csv = 'Email,First Name,Company,Tags,plan\nada@acme.io,Ada,Acme,"vip|ngo",pro\nbola@beta.ng,Bola,Beta,,free\nnot-an-email,Bad,,,\nchi@gamma.co,Chi,Gamma,,\ndayo@delta.io,Dayo,Delta,,\n';
+  const r = await C('/contacts/import', { productId: wft.id, csv, consentBasis: 'legitimate_interest', consentSource: 'LinkedIn research Nov 2026', tags: ['b2b'] });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.created, 4); assert.equal(r.data.skipped.length, 1); assert.equal(r.data.skipped[0].row, 4);
+  const ada = (await admin.get(`/api/v1/campaigns/contacts?workspaceId=${team.id}&q=ada`)).data.contacts[0];
+  assert.deepEqual(ada.tags.sort(), ['b2b', 'ngo', 'vip']); assert.equal(ada.attributes.plan, 'pro'); assert.equal(ada.memberships[0].consentBasis, 'legitimate_interest');
+  const u = await C('/contacts', { email: 'eve@unknown.io', productId: wft.id, consentBasis: 'unknown' });
+  assert.equal(u.status, 201);
+});
+
+test('sequences: activation needs ready product + complete emails; audience enrollment skips unconsented; test send is marked', async () => {
+  const s = await C('/sequences', { productId: wft.id, name: 'B2B intro', audience: { stages: ['lead'] }, steps: [{ subject: '', body: '' }] });
+  seq = s.data.sequence;
+  const notReady = await admin.post(`/api/v1/campaigns/sequences/${seq.id}/status`, { status: 'active' });
+  assert.equal(notReady.status, 400); assert.match(notReady.data.error, /needs a subject and a body/);
+  const steps = [
+    { subject: 'Hi {{ first_name | there }}, a quick idea for {{ company }}', preheader: 'Two minutes', body: 'Hello {{ first_name | there }},\n\n**WFT Connect** helps associations run members, dues and events.\n\n[See how it works](https://wftconnect.com/tour)\n\n[[button: Start free | https://wftconnect.com/signup]]\n\nOther site: [docs](https://example.org/x)', delayHours: 0 },
+    { subject: 'Following up', body: 'Still interested, {{ first_name }}?', delayHours: 48 },
+  ];
+  seq = (await admin.put(`/api/v1/campaigns/sequences/${seq.id}`, { steps })).data.sequence;
+  const t = await admin.post(`/api/v1/campaigns/sequences/${seq.id}/test`, { to: 'godwill@webforxtech.com' });
+  assert.equal(t.status, 200, JSON.stringify(t.data));
+  assert.match(lastResend().subject, /^\[TEST → ada@example\.com\] Hi Ada, a quick idea for Example Ltd$/);
+  const act = await admin.post(`/api/v1/campaigns/sequences/${seq.id}/status`, { status: 'active' });
+  assert.equal(act.status, 200, JSON.stringify(act.data));
+  assert.equal(act.data.enrolled, 4, 'eve (consent unknown) is not enrolled');
+});
+
+let adaMsg;
+test('sending: daily limit, unsubscribe headers, footer, UTM only on own domain, click/open tracking', async () => {
+  const before = mock.state.resend.length;
+  const tick = await C('/send-now', { ignoreWindow: true });
+  assert.equal(tick.data.sent, 3, JSON.stringify(tick.data)); assert.equal(tick.data.deferred, 1, 'daily limit 3 holds the 4th');
+  assert.equal(mock.state.resend.length - before, 3);
+  const mail = mock.state.resend.slice(before).find((m) => m.to[0] === 'ada@acme.io');
+  assert.ok(mail, 'ada was emailed');
+  assert.equal(mail.from, '"WFT Connect" <growth@wftconnect.com>'); assert.equal(mail.reply_to, 'hello@wftconnect.com'); assert.equal(mail.auth, 'Bearer re_test');
+  assert.match(mail.headers['List-Unsubscribe'], /^<http:\/\/127\.0\.0\.1:\d+\/u\/[\w-]+\.[\w-]+>$/);
+  assert.equal(mail.headers['List-Unsubscribe-Post'], 'List-Unsubscribe=One-Click');
+  assert.match(mail.html, /12 Example Road, Igando, Lagos, Nigeria/); assert.match(mail.html, /relevant to your work at Acme/);
+  assert.match(mail.text, /Unsubscribe: http/);
+  const links = hrefs(mail.html).filter((h) => h.includes('/t/c/'));
+  assert.equal(links.length, 3, 'tour, button and other-site links are tracked');
+  const c = await admin.get(`/api/v1/campaigns/contacts?workspaceId=${team.id}&q=ada`);
+  const detail = await admin.get(`/api/v1/campaigns/contacts/${c.data.contacts[0].id}`);
+  adaMsg = detail.data.messages[0];
+  const r = await fetch(links[0], { redirect: 'manual' });
+  assert.equal(r.status, 302);
+  const dest = new URL(r.headers.get('location'));
+  assert.equal(dest.origin + dest.pathname, 'https://wftconnect.com/tour');
+  assert.deepEqual(Object.fromEntries(dest.searchParams), { utm_source: 'forxflow', utm_medium: 'email', utm_campaign: 'b2b-intro', utm_content: seq.steps[0].id });
+  const other = new URL((await fetch(links[2], { redirect: 'manual' })).headers.get('location'));
+  assert.equal(other.search, '', 'no UTM on third-party sites');
+  const forged = await fetch(links[0].replace(/\.[\w-]+$/, '.AAAAAAAAAAAAAAAAAAAAAA'), { redirect: 'manual' });
+  assert.equal(forged.status, 404, 'tampered tracking tokens are rejected (no open redirect)');
+  const pixel = hrefs(mail.html).length && /src="([^"]+\/t\/o\/[^"]+)"/.exec(mail.html)[1];
+  const px = await fetch(pixel); assert.equal(px.headers.get('content-type'), 'image/gif');
+  const after = (await admin.get(`/api/v1/campaigns/contacts/${c.data.contacts[0].id}`)).data;
+  assert.ok(after.messages[0].clicked_at && after.messages[0].opened_at);
+  assert.ok(after.timeline.some((e) => e.type === 'click'));
+});
+
+test('product events: signed, replay-protected, move stage, attribute conversion to the clicked email, stop the sequence', async () => {
+  const body = JSON.stringify({ type: 'signup', email: 'ADA@acme.io', attributes: { plan: 'team' } });
+  const url = `${srv.base}/e/${wft.id}`;
+  assert.equal((await fetch(url, { method: 'POST', body, headers: signEvent('wrong', body) })).status, 401);
+  assert.equal((await fetch(url, { method: 'POST', body, headers: signEvent(wftSecret, body, Math.floor(Date.now() / 1000) - 3600) })).status, 401, 'stale timestamp');
+  const ok = await fetch(url, { method: 'POST', body, headers: signEvent(wftSecret, body) });
+  const j = await ok.json();
+  assert.equal(ok.status, 200, JSON.stringify(j));
+  assert.equal(j.stage, 'trial');
+  assert.equal(j.attribution.via, 'click'); assert.equal(j.attribution.sequenceId, seq.id); assert.equal(j.attribution.messageId, adaMsg.id);
+  const d = (await admin.get(`/api/v1/campaigns/contacts/${j.contactId}`)).data;
+  assert.equal(d.enrollments[0].status, 'stopped'); assert.equal(d.enrollments[0].stopReason, 'converted:signup');
+  assert.equal(d.contact.attributes.plan, 'team');
+  const sq = (await admin.get(`/api/v1/campaigns/sequences/${seq.id}`)).data;
+  assert.equal(sq.conversions, 1); assert.equal(sq.funnel[0].sent, 3); assert.equal(sq.funnel[0].clicked, 1);
+});
+
+test('unsubscribe: page does not unsubscribe on GET; one-click POST does; future sends stop', async () => {
+  const bola = mock.state.resend.find((m) => m.to[0] === 'bola@beta.ng');
+  const u = /<(.+)>/.exec(bola.headers['List-Unsubscribe'])[1];
+  const page = await fetch(u); const html = await page.text();
+  assert.match(html, /Unsubscribe from WFT Connect\?/); assert.match(html, /Unsubscribe from everything by Web Forx Technology Limited/);
+  const c0 = (await admin.get(`/api/v1/campaigns/contacts?workspaceId=${team.id}&q=bola`)).data.contacts[0];
+  assert.equal(c0.memberships[0].status, 'subscribed', 'GET alone does nothing');
+  const one = await fetch(u, { method: 'POST', body: 'List-Unsubscribe=One-Click', headers: { 'content-type': 'application/x-www-form-urlencoded' } });
+  assert.equal(one.status, 200);
+  const d = (await admin.get(`/api/v1/campaigns/contacts/${c0.id}`)).data;
+  assert.equal(d.contact.memberships[0].status, 'unsubscribed');
+  assert.equal(d.enrollments[0].status, 'stopped'); assert.equal(d.enrollments[0].stopReason, 'unsubscribed');
+});
+
+test('bounces/complaints: Resend (Svix) and SES via SNS (RSA signature) suppress addresses; forgeries are rejected', async () => {
+  const p = (await admin.get(`/api/v1/campaigns/products/${wft.id}`)).data.product;
+  const secretB64 = crypto.randomBytes(24).toString('base64');
+  await admin.patch(`/api/v1/campaigns/products/${wft.id}`, { resendWebhookSecret: `whsec_${secretB64}` });
+  const chi = mock.state.resend.findIndex((m) => m.to[0] === 'chi@gamma.co');
+  const ev = JSON.stringify({ type: 'email.bounced', data: { email_id: `re_${chi + 1}`, to: ['chi@gamma.co'], bounce: { type: 'Permanent', message: 'mailbox does not exist' } } });
+  const id = 'msg_1'; const ts = String(Math.floor(Date.now() / 1000));
+  const sig = crypto.createHmac('sha256', Buffer.from(secretB64, 'base64')).update(`${id}.${ts}.${ev}`).digest('base64');
+  assert.equal((await fetch(p.endpoints.resendWebhook, { method: 'POST', body: ev, headers: { 'svix-id': id, 'svix-timestamp': ts, 'svix-signature': 'v1,AAAA' } })).status, 401);
+  const ok = await fetch(p.endpoints.resendWebhook, { method: 'POST', body: ev, headers: { 'svix-id': id, 'svix-timestamp': ts, 'svix-signature': `v1,${sig}` } });
+  assert.equal(ok.status, 200);
+  const sup = (await admin.get(`/api/v1/campaigns/suppressions?workspaceId=${team.id}`)).data.suppressions;
+  assert.ok(sup.some((s) => s.email === 'chi@gamma.co' && s.reason === 'bounce'));
+  assert.equal((await fetch(p.endpoints.resendWebhook.replace(/[^/]+$/, 'wrongtoken'), { method: 'POST', body: ev })).status, 404);
+
+  // SES product + SNS-signed bounce notification
+  const sesConn = (await admin.post('/api/v1/connections', { workspaceId: team.id, connector: 'aws', name: 'AWS SES', data: { authMethod: 'keys', region: 'us-east-1', accessKeyId: 'AKIASES', secretAccessKey: 'shhh' } })).data.connection.id;
+  const ap = (await C('/products', { name: 'ApexPredict', url: 'https://apexpredict.com', settings: { senderConnectionId: sesConn, fromName: 'ApexPredict', fromEmail: 'tips@apexpredict.com', postalAddress: 'Web Forx, Lagos', sendWindow: anyWindow, warmup: { enabled: false }, doubleOptIn: false } })).data;
+  await C('/contacts', { email: 'fan@sports.io', firstName: 'Fan', productId: ap.product.id, consentBasis: 'opt_in' });
+  const s2 = (await C('/sequences', { productId: ap.product.id, name: 'Welcome', steps: [{ subject: 'Welcome, {{ first_name }}', body: 'Your first prediction is free.' }] })).data.sequence;
+  assert.equal((await admin.post(`/api/v1/campaigns/sequences/${s2.id}/status`, { status: 'active' })).data.enrolled, 1);
+  await C('/send-now', { ignoreWindow: true });
+  const sent = mock.state.ses.at(-1);
+  assert.match(sent.raw, /List-Unsubscribe:\s+<http/); assert.match(sent.raw, /List-Unsubscribe-Post: List-Unsubscribe=One-Click/); assert.match(sent.raw, /From: ApexPredict <tips@apexpredict\.com>/);
+  assert.deepEqual(sent.Destination, { ToAddresses: ['fan@sports.io'] });
+  const { privateKey, publicKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+  mock.state.snsPem = publicKey.export({ type: 'spki', format: 'pem' });
+  const snsSign = (m) => { const keys = m.Type === 'Notification' ? ['Message', 'MessageId', 'Timestamp', 'TopicArn', 'Type'] : ['Message', 'MessageId', 'SubscribeURL', 'Timestamp', 'Token', 'TopicArn', 'Type']; return crypto.createSign('RSA-SHA256').update(keys.map((k) => `${k}\n${m[k]}\n`).join('')).sign(privateKey, 'base64'); };
+  const base = { MessageId: 'm1', Timestamp: new Date().toISOString(), TopicArn: 'arn:aws:sns:us-east-1:123:ses-events', SignatureVersion: '2', SigningCertURL: 'https://sns.us-east-1.amazonaws.com/cert.pem' };
+  const conf = { ...base, Type: 'SubscriptionConfirmation', Message: 'confirm', Token: 't', SubscribeURL: 'https://sns.us-east-1.amazonaws.com/confirm?Token=t' }; conf.Signature = snsSign(conf);
+  assert.equal((await fetch(ap.product.endpoints.sesWebhook, { method: 'POST', body: JSON.stringify(conf) })).status, 200);
+  assert.equal(mock.state.snsConfirmed, 1, 'subscription confirmed');
+  const note = { ...base, Type: 'Notification', Message: JSON.stringify({ notificationType: 'Complaint', mail: { messageId: 'ses-' + mock.state.ses.length }, complaint: { complainedRecipients: [{ emailAddress: 'fan@sports.io' }], complaintFeedbackType: 'abuse' } }) };
+  note.Signature = snsSign(note);
+  assert.equal((await fetch(ap.product.endpoints.sesWebhook, { method: 'POST', body: JSON.stringify({ ...note, Message: note.Message.replace('abuse', 'other') }) })).status, 401, 'tampered SNS message');
+  assert.equal((await fetch(ap.product.endpoints.sesWebhook, { method: 'POST', body: JSON.stringify(note) })).status, 200);
+  const sup2 = (await admin.get(`/api/v1/campaigns/suppressions?workspaceId=${team.id}`)).data.suppressions;
+  assert.ok(sup2.some((s) => s.email === 'fan@sports.io' && s.reason === 'complaint'));
+  const rm = await admin.del(`/api/v1/campaigns/suppressions/fan@sports.io?workspaceId=${team.id}`);
+  assert.equal(rm.status, 409, 'removing a spam complaint needs explicit confirmation');
+});
+
+test('lead form: allowed origins, consent box, honeypot, double opt-in confirmation link', async () => {
+  const edu = (await C('/products', { name: 'EduSuc', url: 'https://edusuc.dev.webforxtech.com', settings: { senderConnectionId: (await admin.get(`/api/v1/campaigns/overview?workspaceId=${team.id}`)).data.senders.find((s) => s.connector === 'resend').id, fromEmail: 'hello@edusuc.net', postalAddress: 'Lagos', sendWindow: anyWindow } })).data.product;
+  const f = `${srv.base}/f/${edu.id}`;
+  const post = (body, origin = 'https://edusuc.dev.webforxtech.com') => fetch(f, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json', origin }, body: JSON.stringify(body) });
+  assert.equal((await post({ email: 'x@y.io', consent: true }, 'https://evil.example')).status, 403);
+  assert.equal((await post({ email: 'teacher@school.ng' })).status, 400, 'consent required');
+  const hp = await post({ email: 'bot@spam.io', consent: true, website: 'http://spam' });
+  assert.equal(hp.status, 200);
+  assert.equal((await admin.get(`/api/v1/campaigns/contacts?workspaceId=${team.id}&q=bot@spam`)).data.total, 0, 'honeypot drops bots');
+  const n = mock.state.resend.length;
+  const ok = await post({ email: 'teacher@school.ng', first_name: 'Ngozi', consent: 'on' });
+  assert.equal(ok.status, 200); assert.match((await ok.json()).message, /confirm/);
+  const conf = mock.state.resend[n];
+  assert.equal(conf.to[0], 'teacher@school.ng'); assert.match(conf.subject, /confirm your subscription to EduSuc/);
+  const link = hrefs(conf.html).find((h) => h.includes('/c/'));
+  const c0 = (await admin.get(`/api/v1/campaigns/contacts?workspaceId=${team.id}&q=teacher`)).data.contacts[0];
+  assert.equal(c0.memberships[0].status, 'pending');
+  const page = await fetch(link); assert.match(await page.text(), /You're subscribed/);
+  assert.equal((await admin.get(`/api/v1/campaigns/contacts/${c0.id}`)).data.contact.memberships[0].status, 'subscribed');
+  assert.equal((await fetch(link)).status, 404, 'confirmation links are single-use');
+});
+
+test('test recipient + send window: redirects real sends and defers outside business hours', async () => {
+  const p = (await C('/products', { name: 'Staging brand', url: 'https://staging.example', settings: { senderConnectionId: (await admin.get(`/api/v1/campaigns/overview?workspaceId=${team.id}`)).data.senders.find((s) => s.connector === 'resend').id, fromEmail: 'x@staging.example', postalAddress: 'Lagos', testRecipient: 'qa@webforxtech.com', sendWindow: anyWindow, warmup: { enabled: false } } })).data.product;
+  await C('/contacts', { email: 'real.customer@corp.io', productId: p.id, consentBasis: 'customer' });
+  const s = (await C('/sequences', { productId: p.id, name: 'Stage test', steps: [{ subject: 'Hello', body: 'Hi' }] })).data.sequence;
+  await admin.post(`/api/v1/campaigns/sequences/${s.id}/status`, { status: 'active' });
+  await C('/send-now', { ignoreWindow: true });
+  const m = lastResend();
+  assert.equal(m.to[0], 'qa@webforxtech.com'); assert.match(m.subject, /^\[TEST → real\.customer@corp\.io\]/);
+  const today = new Date().getUTCDay();
+  await admin.patch(`/api/v1/campaigns/products/${p.id}`, { settings: { testRecipient: '', timezone: 'UTC', sendWindow: { start: 0, end: 24, days: [(today + 3) % 7] } } });
+  await C('/contacts', { email: 'second@corp.io', productId: p.id, consentBasis: 'customer' });
+  const t = await C('/send-now', {});
+  assert.ok(t.data.deferred >= 1 && t.data.sent === 0, JSON.stringify(t.data));
+  const ov = (await admin.get(`/api/v1/campaigns/overview?workspaceId=${team.id}`)).data.products.find((x) => x.id === p.id);
+  assert.equal(ov.stats.sent, 0, 'redirected test sends are excluded from stats');
+});
+
+test('workflows: campaign steps + "Campaign event" trigger; MCP tools; permissions; erasure', async () => {
+  const wf = (await admin.post('/api/v1/workflows', { workspaceId: team.id, name: 'Signup alert', definition: { nodes: [N('t', 'campaigns.onEvent', { product: 'wft-connect', types: 'signup' }), N('n', 'core.noop')], edges: [E('t', 'n')] } })).data.workflow;
+  assert.equal((await admin.post(`/api/v1/workflows/${wf.id}/activate`, { active: true })).status, 200);
+  const body = JSON.stringify({ type: 'signup', email: 'dayo@delta.io' });
+  await fetch(`${srv.base}/e/${wft.id}`, { method: 'POST', body, headers: signEvent(wftSecret, body) });
+  let ex = [];
+  for (let i = 0; i < 40 && !ex.length; i++) { await sleep(100); ex = (await admin.get(`/api/v1/executions?workspaceId=${team.id}&workflowId=${wf.id}`)).data.executions || []; }
+  assert.equal(ex.length, 1, 'trigger fired once'); assert.equal(ex[0].mode, 'event');
+
+  const steps = (await admin.post('/api/v1/workflows', { workspaceId: team.id, name: 'Add lead', definition: { nodes: [N('t', 'core.manual'),
+    N('a', 'campaigns.upsertContact', { product: 'ApexPredict', email: '{{ $json.email }}', firstName: 'Tobi', consentBasis: 'opt_in', tags: 'twitter' }),
+    N('g', 'campaigns.getContact', { email: '{{ $json.email }}' })], edges: [E('t', 'a'), E('a', 'g')] } })).data.workflow;
+  const run = (await admin.post(`/api/v1/workflows/${steps.id}/run`, { input: { email: 'tobi@fans.ng' } })).data;
+  assert.equal(run.status, 'success', JSON.stringify(run.error));
+  assert.equal(run.result[0].products[0].name, 'ApexPredict'); assert.deepEqual(run.result[0].tags, ['twitter']);
+
+  const key = (await admin.post('/api/v1/api-keys', { workspaceId: team.id, name: 'muse', scopes: ['mcp', 'campaigns:read', 'campaigns:write'] })).data.token;
+  const kc = apiKeyClient(srv.base, key);
+  const ov = await kc.post('/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'campaign_overview', arguments: {} } });
+  assert.match(JSON.stringify(ov.data), /WFT Connect/);
+  const draft = await kc.post('/mcp', { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'campaign_draft_sequence', arguments: { product: 'apexpredict', name: 'Weekend tips', steps: [{ subject: 'Your weekend tips', body: 'Hi {{ first_name | there }}' }] } } });
+  assert.match(JSON.stringify(draft.data), /"status\\?":\\?"draft/);
+  const noConsent = await kc.post('/mcp', { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'campaign_contact_upsert', arguments: { product: 'apexpredict', email: 'x@z.io', consentBasis: 'bought-list' } } });
+  assert.match(JSON.stringify(noConsent.data), /consent basis/);
+  const ro = apiKeyClient(srv.base, (await admin.post('/api/v1/api-keys', { workspaceId: team.id, name: 'ro', scopes: ['campaigns:read'] })).data.token);
+  assert.equal((await ro.post('/api/v1/campaigns/contacts', { workspaceId: team.id, email: 'a@b.io' })).status, 403);
+  assert.equal((await ro.get(`/api/v1/campaigns/contacts?workspaceId=${team.id}`)).status, 200);
+  assert.equal((await ro.get(`/api/v1/campaigns/contacts/export?workspaceId=${team.id}`)).status, 403, 'export needs an admin session');
+
+  const ada = (await admin.get(`/api/v1/campaigns/contacts?workspaceId=${team.id}&q=ada`)).data.contacts[0];
+  assert.equal((await admin.del(`/api/v1/campaigns/contacts/${ada.id}`)).status, 200);
+  assert.equal((await admin.get(`/api/v1/campaigns/contacts?workspaceId=${team.id}&q=ada`)).data.total, 0);
+  const sup = (await admin.get(`/api/v1/campaigns/suppressions?workspaceId=${team.id}`)).data.suppressions;
+  assert.ok(sup.some((s) => s.email === 'ada@acme.io' && s.reason === 'erased'), 'erased people stay on the do-not-email list');
+  const re = await C('/contacts', { email: 'ada@acme.io', productId: wft.id, consentBasis: 'opt_in' });
+  assert.equal(re.data.contact.suppressed.reason, 'erased');
+});
