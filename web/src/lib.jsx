@@ -88,6 +88,47 @@ export function AppIcon({ connector, type, size = 30 }) {
 export const Toggle = ({ on, onChange, label, disabled }) => <button type="button" className={`toggle ${on ? 'on' : ''}`} role="switch" aria-checked={!!on} aria-label={label} disabled={disabled} onClick={() => onChange(!on)} />;
 export const StatusBadge = ({ s }) => <span className={`badge ${s}`}>{({ success: 'Succeeded', error: 'Failed', running: 'Running', queued: 'Queued', waiting: 'Waiting', canceled: 'Canceled', 'error-continued': 'Failed (continued)', skipped: 'Skipped', ok: 'Working', untested: 'Not tested' })[s] || s}</span>;
 
+export const MODE_LABEL = {
+  manual: 'Editor',
+  webhook: 'Webhook',
+  schedule: 'Schedule',
+  poll: 'App event',
+  api: 'REST API',
+  mcp: 'AI agent (MCP)',
+  retry: 'Retry',
+  error: 'Error handler',
+  subworkflow: 'Another workflow',
+  test: 'Test event',
+};
+
+export function humanizeError(message) {
+  if (!message) return { summary: '', raw: '' };
+  const raw = String(message);
+  const dns = raw.match(/getaddrinfo\s+(?:ENOTFOUND|EAI_AGAIN)\s+([^\s:]+)/i);
+  if (dns) return { summary: `Could not reach "${dns[1]}" — check the server address in Connections`, raw };
+  if (/ECONNREFUSED/i.test(raw)) return { summary: 'Connection refused — check that the service is running and the URL is correct', raw };
+  if (/ETIMEDOUT|timed out/i.test(raw)) return { summary: 'The service took too long to respond and timed out', raw };
+  if (/\b(401|403)\b|unauthorized|invalid.*(token|key|password)/i.test(raw)) return { summary: 'Sign-in was rejected — reconnect or update your credentials in Connections', raw };
+  if (/\b429\b|rate limit/i.test(raw)) return { summary: 'Rate limit reached — the external app asked ForxFlow to slow down', raw };
+  return { summary: raw, raw };
+}
+
+// Everyday & marketing-first connector priority order so marketers see familiar tools first.
+const CONNECTOR_PRIORITY = [
+  'campaigns', 'social_planner', 'google', 'gmail', 'gsheets', 'gdrive', 'gcalendar',
+  'smtp', 'resend', 'linkedin', 'x', 'facebook', 'slack', 'ai', 'openai', 'anthropic',
+  'telegram', 'discord', 'mastodon', 'apprise', 'mattermost', 'core', 'rss',
+  'ollama', 'taiga', 'jira', 'github', 'gitlab', 'forgejo', 'http', 'aws', 'mcp',
+];
+
+export function sortConnectorsForUsers(list) {
+  const rank = (c) => {
+    const idx = CONNECTOR_PRIORITY.indexOf(c.id);
+    return idx === -1 ? 500 : idx;
+  };
+  return [...(list || [])].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
+}
+
 export function CopyRow({ value, label }) {
   const [done, setDone] = useState(false);
   return (
@@ -171,12 +212,51 @@ function FieldInput({ f, value, onChange, ctx }) {
         input = <select value={v} onChange={(e) => onChange(e.target.value)}><option value="">Choose a workflow…</option>{ctx.workflows.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}</select>;
       } else input = <input type="text" className={isExpr ? 'expr code' : ''} value={v} readOnly={f.readonly} placeholder={f.placeholder} onChange={(e) => onChange(e.target.value)} />;
   }
+  const canInsertData = Array.isArray(ctx.availableFields) && ctx.availableFields.length > 0 && !f.readonly && !['boolean', 'select', 'password', 'code', 'json', 'keyvalue', 'list'].includes(f.type) && !['connectionPicker', 'socialChannels', 'workflowPicker'].includes(f.widget);
+  const insertToken = (expr) => {
+    const cur = String(v ?? '');
+    onChange(cur ? `${cur}${cur.endsWith(' ') ? '' : ' '}${expr}` : expr);
+  };
   return (
     <label className="field">
-      <span className="lbl">{f.label}{f.required && <span className="err-text"> *</span>}</span>
+      <span className="lbl field-head">
+        <span>{f.label}{f.required && <span className="err-text"> *</span>}</span>
+        {canInsertData && <InlineFieldPicker fields={ctx.availableFields} onPick={insertToken} />}
+      </span>
       {input}
       {f.help && <span className="hint">{f.help}</span>}
     </label>
+  );
+}
+
+function InlineFieldPicker({ fields, onPick }) {
+  const [open, setOpen] = useState(false);
+  const boxRef = useRef(null);
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e) => { if (e.key === 'Escape') setOpen(false); };
+    const onDown = (e) => { if (boxRef.current && !boxRef.current.contains(e.target)) setOpen(false); };
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('mousedown', onDown);
+    return () => { window.removeEventListener('keydown', onKey); window.removeEventListener('mousedown', onDown); };
+  }, [open]);
+  return (
+    <span className="field-picker" ref={boxRef} onClick={(e) => e.preventDefault()}>
+      <button type="button" className="field-picker-btn" aria-expanded={open} onClick={(e) => { e.preventDefault(); e.stopPropagation(); setOpen((o) => !o); }}>
+        <Plus size={11} /> Insert data
+      </button>
+      {open && (
+        <div className="field-pop" role="listbox" aria-label="Insert data from previous step">
+          <div className="small muted" style={{ padding: '4px 8px 6px', borderBottom: '1px solid var(--line-2)' }}>Click a field to insert it</div>
+          {fields.map((item) => (
+            <button key={item.expr} type="button" className="field-pop-item" onClick={(e) => { e.preventDefault(); e.stopPropagation(); onPick(item.expr); setOpen(false); }}>
+              <code>{item.label}</code>
+              {item.sample !== undefined && <span title={String(item.sample)}>{String(item.sample)}</span>}
+            </button>
+          ))}
+        </div>
+      )}
+    </span>
   );
 }
 

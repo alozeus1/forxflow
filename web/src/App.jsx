@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Routes, Route, Navigate, NavLink, useNavigate, useLocation, useParams } from 'react-router-dom';
 import { House, Workflow, Activity, Plug, LayoutTemplate, Database, Terminal, Settings, BookOpen, CalendarClock, GraduationCap, Megaphone, ChevronDown, Plus, LogOut, Menu, Check, Lock, Users } from 'lucide-react';
 import { api, AppCtx, useToast, Modal } from './lib.jsx';
@@ -98,23 +98,63 @@ function Shell({ children }) {
   const [open, setOpen] = useState(false);
   const [mobile, setMobile] = useState(false);
   const [creating, setCreating] = useState(false);
+  const wsSwitchRef = useRef(null);
   const loc = useLocation();
   const toast = useToast();
   const nav = useNavigate();
   const inEditor = /^\/app\/workflows\/.+/.test(loc.pathname);
-  useEffect(() => setMobile(false), [loc.pathname]);
+  useEffect(() => { setMobile(false); setOpen(false); }, [loc.pathname]);
+  useEffect(() => {
+    if (!open && !mobile) return;
+    const onKey = (e) => { if (e.key === 'Escape') { setOpen(false); setMobile(false); } };
+    const onDown = (e) => { if (open && wsSwitchRef.current && !wsSwitchRef.current.contains(e.target)) setOpen(false); };
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('mousedown', onDown);
+    return () => { window.removeEventListener('keydown', onKey); window.removeEventListener('mousedown', onDown); };
+  }, [open, mobile]);
   const logout = async () => { await api.post('/auth/logout'); window.location.href = '/'; };
-  const items = [
-    ['/app', House, 'Home', 'home'], ['/app/workflows', Workflow, 'Workflows', 'workflows'], ['/app/executions', Activity, 'Executions', 'executions'],
-    ['/app/connections', Plug, 'Connections', 'connections'], ['/app/campaigns', Megaphone, 'Campaigns', 'campaigns'], ['/app/social', CalendarClock, 'Social planner', 'social'], ['/app/templates', LayoutTemplate, 'Templates', 'templates'], ['/app/data', Database, 'Variables & data', 'data'],
+  const navGroups = [
+    {
+      label: 'Marketing',
+      items: [
+        ['/app', House, 'Home', 'home'],
+        ['/app/campaigns', Megaphone, 'Campaigns', 'campaigns'],
+        ['/app/social', CalendarClock, 'Social planner', 'social'],
+      ],
+    },
+    {
+      label: 'Automation',
+      items: [
+        ['/app/workflows', Workflow, 'Workflows', 'workflows'],
+        ['/app/templates', LayoutTemplate, 'Templates', 'templates'],
+        ['/app/connections', Plug, 'Connections', 'connections'],
+        ['/app/executions', Activity, 'Executions', 'executions'],
+      ],
+    },
+    {
+      label: 'Learn',
+      items: [
+        ['/app/academy', GraduationCap, 'Academy', 'academy'],
+        ['/app/guide', BookOpen, 'Guide', 'guide'],
+      ],
+    },
+    {
+      label: 'Advanced',
+      items: [
+        ['/app/data', Database, 'Variables & data', 'data'],
+        ['/app/developer', Terminal, 'Developer & API', 'developer'],
+        ['/app/settings', Settings, 'Settings', 'settings'],
+      ],
+    },
   ];
   return (
     <div className="shell" style={inEditor ? { '--sidebar': '64px' } : undefined}>
+      {mobile && <div className="mobile-backdrop" onClick={() => setMobile(false)} aria-hidden="true" />}
       <aside className={`sidebar ${mobile ? 'open' : ''}`} aria-label="Main navigation">
         <div className="brand"><Mark />{!inEditor && 'ForxFlow'}</div>
         {!inEditor && (
-          <div className="ws-switch" data-tour="workspace">
-            <button className="ws-btn" onClick={() => setOpen(!open)} aria-haspopup="menu" aria-expanded={open}>
+          <div className="ws-switch" data-tour="workspace" ref={wsSwitchRef}>
+            <button className="ws-btn" onClick={() => setOpen(!open)} aria-haspopup="menu" aria-expanded={open} title={ws?.name}>
               <span className="ws-dot" style={{ background: ws?.color }} />
               <span className="grow"><div style={{ fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{ws?.name}</div>
                 <div style={{ fontSize: 11.5, color: '#9fb0c3' }}>{ws?.kind === 'personal' ? 'Private to you' : `Shared · ${ws?.members} member${ws?.members === 1 ? '' : 's'}`}</div></span>
@@ -133,12 +173,16 @@ function Shell({ children }) {
               </div>)}
           </div>)}
         <nav className="nav">
-          {items.map(([to, Ico, label, tour]) => <NavLink key={to} to={to} end={to === '/app'} data-tour={`nav-${tour}`} title={label}><Ico size={18} />{!inEditor && label}</NavLink>)}
-          <div className="sep" />
-          <NavLink to="/app/developer" data-tour="nav-developer" title="Developer"><Terminal size={18} />{!inEditor && 'Developer & API'}</NavLink>
-          <NavLink to="/app/settings" title="Settings"><Settings size={18} />{!inEditor && 'Settings'}</NavLink>
-          <NavLink to="/app/academy" data-tour="nav-academy" title="Academy"><GraduationCap size={18} />{!inEditor && 'Academy'}</NavLink>
-          <NavLink to="/app/guide" data-tour="nav-guide" title="Guide"><BookOpen size={18} />{!inEditor && 'Guide'}</NavLink>
+          {navGroups.map((g, gi) => (
+            <React.Fragment key={g.label}>
+              {!inEditor ? <div className="nav-label">{g.label}</div> : gi > 0 && <div className="sep" />}
+              {g.items.map(([to, Ico, label, tour]) => (
+                <NavLink key={to} to={to} end={to === '/app'} data-tour={tour ? `nav-${tour}` : undefined} title={label}>
+                  <Ico size={18} />{!inEditor && label}
+                </NavLink>
+              ))}
+            </React.Fragment>
+          ))}
         </nav>
         <div className="side-foot">
           <span className="avatar" title={user.email}>{user.name.split(' ').map((p) => p[0]).slice(0, 2).join('')}</span>
