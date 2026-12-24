@@ -84,10 +84,12 @@ export function handleIncoming(products, { headers: h, receivedAt }) {
   const about = direct ? products.filter((p) => p.id === direct.product_id) : products.filter((p) => emailed.get(contact.id, p.id, receivedAt - 90 * DAY, at));
   let counted = false;
   for (const p of about) {
-    // Already recorded after it arrived: by hand, by a workflow, or by an earlier check.
-    if (db().prepare("SELECT 1 FROM cmp_events WHERE contact_id = ? AND product_id = ? AND type = 'reply' AND created_at >= ?").get(contact.id, p.id, receivedAt)) continue;
-    markReplied(ws, contact.email, { productId: p.id, before: at, message: direct, data: { detected: true, receivedAt } });
-    counted = true;
+    // Already recorded: this message (or a later one) by an earlier check, or by hand or a workflow after it arrived.
+    // That only avoids counting it twice. Follow-ups are always stopped, since a sequence may have started in between.
+    const known = db().prepare(`SELECT 1 FROM cmp_events WHERE contact_id = ? AND product_id = ? AND type = 'reply'
+      AND COALESCE(json_extract(data, '$.receivedAt'), created_at) >= ?`).get(contact.id, p.id, receivedAt);
+    const { stopped } = markReplied(ws, contact.email, { productId: p.id, before: at, message: direct, data: { detected: true, receivedAt }, record: !known });
+    if (!known || stopped) counted = true;
   }
   return counted ? 'reply' : 'other';
 }
@@ -114,7 +116,7 @@ async function readMailbox(connectionId, products) {
   do {
     const r = await get('/messages', { q: `after:${after} -in:sent -in:drafts -in:chats`, maxResults: 500, pageToken });
     ids.push(...(r.messages || []).map((m) => m.id)); pageToken = r.nextPageToken;
-  } while (pageToken && ids.length < 20000);
+  } while (pageToken); // all of it: a page left out here would never be looked at again
   const seen = db().prepare('SELECT 1 FROM cmp_reply_seen WHERE connection_id = ? AND message_id = ?');
   const fresh = ids.filter((id) => !seen.get(connectionId, id)).reverse(); // Gmail lists newest first
   const batch = fresh.slice(0, PER_CHECK);

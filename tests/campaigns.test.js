@@ -471,6 +471,14 @@ test('replies: a real answer stops follow-ups by itself; out-of-office and stran
   await patch(a, { replyConnectionId: '' }); await patch(a, { replyConnectionId: box }); await checkReplies();
   assert.equal(events('keep@people.example').length, 1); assert.equal(status('keep@people.example', sa), 'active');
 
+  // Two answers found in one check, with a sequence started between them: the newer one must stop that sequence.
+  const late = await seqOf(a, 'Started later'); const old = Date.now();
+  db.prepare('UPDATE cmp_enrollments SET enrolled_at = ? WHERE sequence_id = ?').run(old - 3600e3, late.id);
+  arrive('archived@people.example', {}, { at: old - 2 * 3600e3 }); arrive('archived@people.example', {}, { at: old });
+  db.prepare('UPDATE cmp_messages SET created_at = created_at - ? WHERE contact_id = ?').run(4 * 3600e3, cid('archived@people.example'));
+  await patch(a, { replyConnectionId: '' }); await patch(a, { replyConnectionId: box }); await checkReplies();
+  assert.equal(events('archived@people.example').length, 2); assert.equal(status('archived@people.example', late), 'stopped:replied');
+
   // The mailbox cannot be read: visible, one alert, and replies that came in meanwhile are found afterwards.
   await patch(a, { alertConnectionId: mm, alertChannel: 'webforx/alerts' });
   const posts = (re) => mock.calls.filter((c) => c.path === '/mm/api/v4/posts' && re.test(c.body.message)).length;
