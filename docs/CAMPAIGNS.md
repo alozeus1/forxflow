@@ -79,6 +79,7 @@ You can use **Resend** (API key) or any **SMTP** relay instead; the rest of this
 | Warm-up | On for new domains. Default: start at 30 a day and grow 30% per day up to the limit. |
 | Sending hours | 08:00–18:00, Mon–Fri in the audience's time zone (`Africa/Lagos` for Nigeria) |
 | Double opt-in | On for website forms |
+| Mattermost alerts | Pick a Mattermost connection and a `team/channel`, save, then press **Send a test alert** |
 | Test mode | Set to your own address on **staging**, so nothing reaches real people. Clear it in production. |
 
 ### 2.4 Bounces and spam reports (do not skip)
@@ -149,6 +150,17 @@ Writing tips (they also protect deliverability):
 - The unsubscribe link, one-click unsubscribe headers and postal address are added automatically and can't be removed.
 - **Send a test to yourself** before activating. Tests are marked `[TEST]` and never count in results.
 - Links to the product's own site get UTM tags (`utm_source=forxflow&utm_medium=email&utm_campaign=<sequence>&utm_content=<email>`), so web analytics shows campaign traffic.
+
+### When email cannot be sent
+If the mail service is down, refuses the login or rejects your From address:
+- **People wait; nobody is dropped.** ForxFlow retries after 1 and 2 minutes, then every 5 minutes.
+- Home, Campaigns, the product and the sequence show **Cannot send** with the reason.
+- After the second failed try, one alert goes to the product's Mattermost channel, and another when sending works again. A service that keeps failing and recovering alerts at most once an hour.
+- Workflows can react too: the *Campaign event* trigger accepts `cannot_send` and `sending_restored`.
+
+A problem with one address is different: it is tried up to three times, then only that person is stopped.
+
+**Limit:** if the connection drops after the mail server accepted a message but before it confirmed, ForxFlow cannot know, and that one email may be sent again.
 
 **Pausing** stops everyone at their current email until you resume. **Archiving** stops everyone for good. You can edit an active sequence's wording at any time; pause it before removing emails.
 

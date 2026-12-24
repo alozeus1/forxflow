@@ -31,6 +31,7 @@ export const DEFAULT_PRODUCT_SETTINGS = {
   postalAddress: '', companyName: 'Web Forx Technology Limited', brandColor: '#0f766e',
   trackOpens: true, trackClicks: true, utmSource: 'forxflow',
   doubleOptIn: true, allowedOrigins: [], testRecipient: '', sesConfigurationSet: '',
+  alertConnectionId: '', alertChannel: '', // Mattermost: where "cannot send" alerts go
 };
 
 export function productSettings(row) {
@@ -54,10 +55,15 @@ const slugify = (s) => String(s || '').toLowerCase().replace(/^https?:\/\//, '')
 export function sanitizeSettings(input = {}, prev = DEFAULT_PRODUCT_SETTINGS) {
   const s = { ...prev };
   const str = (k, max = 300) => { if (input[k] !== undefined) s[k] = String(input[k] ?? '').trim().slice(0, max); };
-  ['fromName', 'replyTo', 'senderConnectionId', 'postalAddress', 'companyName', 'timezone', 'utmSource', 'sesConfigurationSet', 'brandColor'].forEach((k) => str(k, k === 'postalAddress' ? 400 : 200));
+  ['fromName', 'replyTo', 'senderConnectionId', 'postalAddress', 'companyName', 'timezone', 'utmSource', 'sesConfigurationSet', 'brandColor', 'alertConnectionId'].forEach((k) => str(k, k === 'postalAddress' ? 400 : 200));
   if (input.fromEmail !== undefined) { const e = input.fromEmail ? normEmail(input.fromEmail) : ''; if (input.fromEmail && !e) throw httpErr(400, 'From email is not a valid address'); s.fromEmail = e; }
   if (input.replyTo) { const e = normEmail(input.replyTo); if (!e) throw httpErr(400, 'Reply-to is not a valid address'); s.replyTo = e; }
   if (input.testRecipient !== undefined) { const e = input.testRecipient ? normEmail(input.testRecipient) : ''; if (input.testRecipient && !e) throw httpErr(400, 'Test recipient is not a valid address'); s.testRecipient = e; }
+  if (input.alertChannel !== undefined) {
+    const ch = String(input.alertChannel || '').trim().replace(/^[~#]/, '');
+    if (ch && !/^[a-z0-9_-]{1,64}(\/[a-z0-9_-]{1,64})?$/.test(ch)) throw httpErr(400, 'Alert channel must be team/channel (as in the Mattermost address bar) or a channel ID');
+    s.alertChannel = ch;
+  }
   if (input.dailyLimit !== undefined) s.dailyLimit = Math.max(1, Math.min(100000, Math.floor(Number(input.dailyLimit) || 1)));
   for (const k of ['trackOpens', 'trackClicks', 'doubleOptIn']) if (input[k] !== undefined) s[k] = !!input[k];
   if (input.warmup) s.warmup = { enabled: !!input.warmup.enabled, start: Math.max(1, Math.min(5000, Number(input.warmup.start) || 30)), growthPct: Math.max(1, Math.min(200, Number(input.warmup.growthPct) || 30)) };

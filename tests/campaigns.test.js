@@ -281,3 +281,107 @@ test('workflows: campaign steps + "Campaign event" trigger; MCP tools; permissio
   const re = await C('/contacts', { email: 'ada@acme.io', productId: wft.id, consentBasis: 'opt_in' });
   assert.equal(re.data.contact.suppressed.reason, 'erased');
 });
+
+test('outage: people wait instead of being dropped, one alert goes out, and everyone gets the email exactly once', async () => {
+  const { tickCampaigns } = await import('../server/src/campaigns/engine.js');
+  const { getDb } = await import('../server/src/db.js');
+  const db = getDb();
+  const rs = await admin.post('/api/v1/connections', { workspaceId: team.id, connector: 'resend', name: 'Resend outage', data: { apiKey: 're_out' } });
+  const mm = await admin.post('/api/v1/connections', { workspaceId: team.id, connector: 'mattermost', name: 'MM alerts', data: { serverUrl: `${mock.base}/mm`, accessToken: 'mm-token' } });
+  const p = (await C('/products', { name: 'Outage Co', url: 'https://outage.example' })).data.product;
+  const patch = (settings) => admin.patch(`/api/v1/campaigns/products/${p.id}`, { settings });
+  assert.equal((await patch({ alertConnectionId: rs.data.connection.id })).status, 400, 'only a Mattermost connection can receive alerts');
+  assert.equal((await patch({ alertChannel: 'no spaces allowed' })).status, 400);
+  assert.equal((await admin.post(`/api/v1/campaigns/products/${p.id}/test-alert`)).status, 400, 'nothing to test yet');
+  assert.equal((await patch({ senderConnectionId: rs.data.connection.id, fromEmail: 'hi@outage.example', postalAddress: '1 Road', sendWindow: anyWindow, warmup: { enabled: false }, dailyLimit: 100, alertConnectionId: mm.data.connection.id, alertChannel: 'webforx/alerts' })).status, 200);
+  const posts = () => mock.calls.filter((c) => c.path === '/mm/api/v4/posts' && /Outage Co/.test(c.body.message));
+  assert.equal((await admin.post(`/api/v1/campaigns/products/${p.id}/test-alert`)).status, 200);
+  assert.equal(posts().length, 1); assert.equal(posts()[0].body.channel_id, 'chan-alerts');
+
+  const people = ['one@out.example', 'two@out.example', 'three@out.example'];
+  for (const email of people) await C('/contacts', { email, productId: p.id, consentBasis: 'opt_in' });
+  const s = (await C('/sequences', { productId: p.id, name: 'During outage', steps: [{ subject: 'Hello', body: 'Hi' }] })).data.sequence;
+  mock.state.resendDown = 503;
+  assert.equal((await admin.post(`/api/v1/campaigns/sequences/${s.id}/status`, { status: 'active' })).data.enrolled, 3);
+  const problem = async () => (await admin.get(`/api/v1/campaigns/problems?workspaceId=${team.id}`)).data.problems.find((x) => x.productId === p.id);
+  const mails = () => mock.state.resend.filter((m) => people.includes(m.to[0])).map((m) => m.to[0]).sort();
+  const tries = () => mock.calls.filter((c) => c.path === '/resend/emails' && people.includes(c.body.to[0])).length;
+  const wait = () => db.prepare('UPDATE cmp_send_health SET next_try_at = 0 WHERE product_id = ?').run(p.id);
+
+  await tickCampaigns();
+  assert.equal(tries(), 1, 'the first failure stops the batch');
+  let now = await problem();
+  assert.match(now.error, /HTTP 503/); assert.equal(now.waiting, 3); assert.equal(now.alert, 'pending');
+  assert.equal(posts().length, 1, 'one failed try is not an outage yet');
+  assert.ok(now.nextTryAt - now.lastTriedAt <= 60000, 'the second try, and so the alert, comes within a minute or so');
+  await tickCampaigns();
+  assert.equal(tries(), 1, 'a dead server is not hammered on every tick');
+
+  mock.state.mmDown = true; wait(); await tickCampaigns();
+  assert.equal((await problem()).alert, 'failed', 'a failed alert is visible');
+  mock.state.mmDown = false; wait(); await tickCampaigns();
+  assert.equal((await problem()).alert, 'sent');
+  for (let i = 0; i < 8; i++) { wait(); await tickCampaigns(); }
+  const alerts = () => posts().filter((c) => /cannot send email/.test(c.body.message) );
+  assert.equal(new Set(alerts().map((c) => c.body.message)).size, 1);
+  assert.equal(alerts().length, 2, 'one refused by Mattermost, one delivered, then silence');
+  assert.match(alerts()[1].body.message, /3 people are waiting/); assert.ok(alerts()[1].body.message.includes(`/app/campaigns/products/${p.id}`));
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM cmp_enrollments WHERE sequence_id = ? AND status = 'active'").get(s.id).n, 3, 'far more than 3 failed tries, and nobody was dropped');
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM cmp_messages WHERE product_id = ?").get(p.id).n, 0, 'no pile of failed messages');
+  const page = (await admin.get(`/api/v1/campaigns/products/${p.id}`)).data;
+  assert.match(page.product.problem.error, /503/); assert.equal(page.stats.sent, 0);
+  assert.equal(page.recent.filter((e) => e.type === 'cannot_send').length, 1);
+
+  mock.state.resendDown = 0; wait(); await tickCampaigns(); wait(); await tickCampaigns();
+  assert.deepEqual(mails(), [...people].sort(), 'everyone exactly once');
+  assert.equal(await problem(), undefined);
+  assert.equal(posts().filter((c) => /sending email again/.test(c.body.message)).length, 1);
+  assert.equal((await admin.get(`/api/v1/campaigns/products/${p.id}`)).data.recent.filter((e) => e.type === 'sending_restored').length, 1);
+
+  // Down again within the hour: no second chat alert, but workflows still get both events.
+  const chat = posts().length;
+  const again = (await C('/sequences', { productId: p.id, name: 'Down again', steps: [{ subject: 'Again', body: 'Hi' }] })).data.sequence;
+  mock.state.resendDown = 503;
+  await admin.post(`/api/v1/campaigns/sequences/${again.id}/status`, { status: 'active' });
+  for (let i = 0; i < 3; i++) { wait(); await tickCampaigns(); }
+  const events = async (type) => (await admin.get(`/api/v1/campaigns/products/${p.id}`)).data.recent.filter((e) => e.type === type).length;
+  assert.equal(await events('cannot_send'), 2);
+  mock.state.resendDown = 0; wait(); await tickCampaigns();
+  assert.equal(await events('sending_restored'), 2);
+  assert.equal(posts().length, chat, 'at most one alert an hour');
+});
+
+test('outage: one refused recipient does not stop the others, and a missing sender is reported', async () => {
+  const { tickCampaigns } = await import('../server/src/campaigns/engine.js');
+  const { getDb } = await import('../server/src/db.js');
+  const p = (await admin.get(`/api/v1/campaigns/overview?workspaceId=${team.id}`)).data.products.find((x) => x.name === 'Outage Co');
+  mock.state.resendReject = ['one@out.example'];
+  const s = (await C('/sequences', { productId: p.id, name: 'One bad address', steps: [{ subject: 'Second', body: 'Hi' }] })).data.sequence;
+  await admin.post(`/api/v1/campaigns/sequences/${s.id}/status`, { status: 'active' });
+  await tickCampaigns();
+  const second = () => mock.state.resend.filter((m) => m.subject === 'Second').map((m) => m.to[0]).sort();
+  assert.deepEqual(second(), ['three@out.example', 'two@out.example']);
+  const problems = async () => (await admin.get(`/api/v1/campaigns/problems?workspaceId=${team.id}`)).data.problems.filter((x) => x.productId === p.id);
+  assert.deepEqual(await problems(), [], 'a bad address is not an outage');
+  mock.state.resendReject = [];
+  await admin.del(`/api/v1/connections/${p.settings.senderConnectionId}`);
+  getDb().prepare('UPDATE cmp_enrollments SET next_at = 0 WHERE sequence_id = ? AND status = ?').run(s.id, 'active');
+  await tickCampaigns();
+  assert.match((await problems())[0].error, /sending connection was removed/i);
+  await admin.post(`/api/v1/campaigns/sequences/${s.id}/status`, { status: 'paused' });
+  assert.deepEqual(await problems(), [], 'nobody is waiting, so nothing is shown');
+});
+
+test('outage: which failures affect everyone', async () => {
+  const { isOutage } = await import('../server/src/campaigns/health.js');
+  const { deliver } = await import('../server/src/campaigns/senders.js');
+  const s = { fromEmail: 'hi@mail.example' };
+  const yes = [{ code: 'ECONNREFUSED' }, { code: 'ENOTFOUND' }, { code: 'EAUTH', responseCode: 535 }, { code: 'EENVELOPE', command: 'MAIL FROM', responseCode: 550 }, { responseCode: 421 }, { status: 401 }, { status: 429 }, { status: 500 },
+    { status: 400, message: 'Email address is not verified: hi@mail.example' }, { status: 400, message: 'Account is suspended' }, {}];
+  const no = [{ code: 'EENVELOPE', command: 'RCPT TO', responseCode: 550 }, { code: 'EMESSAGE', responseCode: 554 }, { status: 422 }, { status: 400, message: 'Email address is not verified: someone@else.example' }];
+  for (const e of yes) assert.equal(isOutage(e, s), true, JSON.stringify(e));
+  for (const e of no) assert.equal(isOutage(e, s), false, JSON.stringify(e));
+  // A real refused SMTP connection, not a made-up error object.
+  const real = await deliver({ row: { connector: 'smtp' }, cred: { host: '127.0.0.1', port: 1, security: 'none' } }, s, { to: 'a@b.example', subject: 'x', text: 'x', messageId: 'm' }).then(() => null, (e) => e);
+  assert.ok(real); assert.equal(isOutage(real, s), true, `${real.code} ${real.message}`);
+});

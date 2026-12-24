@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { Plus, LayoutTemplate, Megaphone, CalendarClock, Check } from 'lucide-react';
 import { api, useApp, useLoad, StatusBadge, MODE_LABEL, humanizeError, ago, dur, AppIcon, useToast } from '../lib.jsx';
+import { SendingProblems } from './Campaigns.jsx';
 
 export async function newWorkflow(wsId, nav, toast, name = 'Untitled workflow') {
   try { const r = await api.post('/workflows', { workspaceId: wsId, name }); nav(`/app/workflows/${r.workflow.id}`); } catch (e) { toast(e.message, 'error'); }
@@ -82,6 +83,7 @@ export default function Home() {
         </div>
       </div>
 
+      <SendingProblems />
       <div className="quick">
         <button onClick={() => nav('/app/campaigns')}>
           <span className="q-ico"><Megaphone size={18} /></span>

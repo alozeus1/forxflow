@@ -76,6 +76,7 @@ export async function startMock() {
     // Mattermost
     if (p === '/mm/api/v4/users/me') return req.headers.authorization === 'Bearer mm-token' ? send(200, { id: 'bot1', username: 'forxbot' }) : send(401, { message: 'bad token' });
     if (p.startsWith('/mm/api/v4/teams/name/webforx/channels/name/')) return send(200, { id: 'chan-' + p.split('/').pop() });
+    if (p === '/mm/api/v4/posts' && state.mmDown) return send(503, { message: 'down' });
     if (p === '/mm/api/v4/posts') return req.headers.authorization !== 'Bearer mm-token' ? send(401, { message: 'invalid token' }) : send(201, { id: 'post1', channel_id: json.channel_id, message: json.message, create_at: 1 });
     if (p.startsWith('/mm/api/v4/users/username/')) return send(200, { id: 'user-' + p.split('/').pop() });
     if (p === '/mm/api/v4/channels/direct') return send(201, { id: 'dm1' });
@@ -139,7 +140,7 @@ export async function startMock() {
       if (p === '/apprise/notify/') return json?.urls ? send(200, { ok: true }) : send(400, { error: 'no valid URLs' });
     }
     // Email providers for Campaigns
-    if (p === '/resend/emails') { (state.resend ||= []).push({ ...json, auth: req.headers.authorization }); return send(200, { id: `re_${state.resend.length}` }); }
+    if (p === '/resend/emails') { if (state.resendDown) return send(state.resendDown, { message: 'service unavailable' }); if (state.resendReject?.includes(json.to[0])) return send(422, { message: 'invalid recipient' }); (state.resend ||= []).push({ ...json, auth: req.headers.authorization }); return send(200, { id: `re_${state.resend.length}` }); }
     if (p === '/ses/v2/email/outbound-emails') {
       if (!/^AWS4-HMAC-SHA256 Credential=AKIASES\/\d{8}\/us-east-1\/ses\/aws4_request, SignedHeaders=.*, Signature=[0-9a-f]{64}$/.test(req.headers.authorization || '')) return send(403, { message: 'bad signature' });
       (state.ses ||= []).push({ ...json, raw: Buffer.from(json.Content.Raw.Data, 'base64').toString('utf8') }); return send(200, { MessageId: `ses-${state.ses.length}` });

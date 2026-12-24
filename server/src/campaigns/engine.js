@@ -6,6 +6,7 @@ import { log } from '../logger.js';
 import { productSettings, getProduct, getContact, membership, blockedReason, matchesAudience, stopEnrollments, addEvent } from './store.js';
 import { buildEmail, publicBase, sign } from './render.js';
 import { loadSender, deliver } from './senders.js';
+import { isOutage, holdingOff, markFailing, markWorking } from './health.js';
 
 const TICK_MS = 15000;
 const PER_TICK_PER_PRODUCT = 40;
@@ -44,14 +45,18 @@ export async function sendMessage({ product, contact, mem, step, sequence = null
   try {
     const built = buildEmail({ product, sequence, step, contact, mem, messageId: id, confirmUrl });
     const subject = isTest ? `[TEST${redirect || test ? ` → ${contact?.email || 'sample'}` : ''}] ${built.subject}` : built.subject;
-    const sender = loadSender(product, s);
-    const r = await deliver(sender, s, { to: rcpt, subject, html: built.html, text: built.text, headers: transactional ? { ...built.headers } : built.headers, messageId: id });
+    let r;
+    try {
+      r = await deliver(loadSender(product, s), s, { to: rcpt, subject, html: built.html, text: built.text, headers: transactional ? { ...built.headers } : built.headers, messageId: id });
+    } catch (e) { e.outage = isOutage(e, s); throw e; }
     db().prepare("UPDATE cmp_messages SET status = 'sent', subject = ?, provider = ?, provider_id = ?, links = ?, sent_at = ? WHERE id = ?").run(subject, r.provider, r.providerId || null, JSON.stringify(built.links), now(), id);
   } catch (e) {
     db().prepare("UPDATE cmp_messages SET status = 'failed', error = ? WHERE id = ?").run(String(e.message).slice(0, 500), id);
     if (e.code === 'NO_SENDER') e.config = true;
     throw Object.assign(e, { messageId: id });
   }
+  // The email is out: nothing after this point may make it look unsent, or it would go out twice.
+  await markWorking(product).catch((e) => log.error('could not record recovery', { productId: product.id, error: e.message }));
   return db().prepare('SELECT * FROM cmp_messages WHERE id = ?').get(id);
 }
 
@@ -70,7 +75,11 @@ async function processEnrollment(enr, product, s) {
   try {
     await sendMessage({ product, contact, mem, step, sequence: seq, enrollmentId: enr.id });
   } catch (e) {
-    if (e.config) throw e; // product misconfigured: stop the whole product batch
+    if (e.outage) { // nobody can be emailed right now: keep this person's place and don't use up their attempts
+      if (e.messageId) db().prepare("DELETE FROM cmp_messages WHERE id = ? AND status = 'failed'").run(e.messageId);
+      db().prepare('UPDATE cmp_enrollments SET next_at = ? WHERE id = ?').run(now(), enr.id); // back of the queue, so one bad message can't block the rest
+      throw e;
+    }
     const fails = db().prepare("SELECT COUNT(*) n FROM cmp_messages WHERE enrollment_id = ? AND step_id = ? AND status = 'failed'").get(enr.id, step.id).n;
     if (e.permanent || fails >= MAX_ATTEMPTS) { stopEnrollments({ id: enr.id }, `send failed: ${String(e.message).slice(0, 80)}`); addEvent({ workspaceId: product.workspace_id, productId: product.id, contactId: contact.id, sequenceId: seq.id, type: 'send_failed', data: { error: e.message } }); return 'failed'; }
     db().prepare('UPDATE cmp_enrollments SET next_at = ?, updated_at = ? WHERE id = ?').run(now() + 30 * 60e3 * fails, now(), enr.id);
@@ -94,6 +103,7 @@ export async function tickCampaigns({ ignoreWindow = false, workspaceId = null }
     for (const [pid, list] of byProduct) {
       const product = getProduct(pid); const s = productSettings(product);
       if (!ignoreWindow && !inSendWindow(s)) { summary.deferred += list.length; continue; }
+      if (!ignoreWindow && holdingOff(pid)) { summary.deferred += list.length; continue; }
       let budget = Math.min(PER_TICK_PER_PRODUCT, dailyAllowance(product, s) - sentLast24h(pid));
       for (const enr of list) {
         if (budget <= 0) { summary.deferred++; continue; }
@@ -102,7 +112,7 @@ export async function tickCampaigns({ ignoreWindow = false, workspaceId = null }
           if (r === 'sent') { summary.sent++; budget--; } else if (r === 'retry') summary.retry++; else if (typeof r === 'number' || r === 'failed') summary.stopped++;
         } catch (e) {
           summary.errors.push({ productId: pid, error: e.message });
-          log.warn('campaign product not sending', { productId: pid, error: e.message });
+          await markFailing(product, e);
           break;
         }
       }
