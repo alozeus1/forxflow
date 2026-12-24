@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useId, useRef, useState } from 'react';
 import {
   Workflow, Globe, Database, Brain, MessageSquare, SquareKanban, GitBranch, Sheet, HardDrive, Mail, Calendar, MailCheck, Grid2x2, Hash,
   MessageCircle, Send, AtSign, Sparkles, Bot, Cpu, Cloud, Rss, Webhook, Clock, Play, OctagonX, X, Copy, Check, Plus, Trash2, Braces,
@@ -88,6 +88,89 @@ export function AppIcon({ connector, type, size = 30 }) {
 export const Toggle = ({ on, onChange, label, disabled }) => <button type="button" className={`toggle ${on ? 'on' : ''}`} role="switch" aria-checked={!!on} aria-label={label} disabled={disabled} onClick={() => onChange(!on)} />;
 export const StatusBadge = ({ s }) => <span className={`badge ${s}`}>{({ success: 'Succeeded', error: 'Failed', running: 'Running', queued: 'Queued', waiting: 'Waiting', canceled: 'Canceled', 'error-continued': 'Failed (continued)', skipped: 'Skipped', ok: 'Working', untested: 'Not tested' })[s] || s}</span>;
 
+export const MODE_LABEL = {
+  manual: 'Editor',
+  webhook: 'Webhook',
+  schedule: 'Schedule',
+  poll: 'App event',
+  api: 'REST API',
+  mcp: 'AI agent (MCP)',
+  retry: 'Retry',
+  error: 'Error handler',
+  subworkflow: 'Another workflow',
+  test: 'Test event',
+};
+
+export function humanizeError(message) {
+  if (!message) return { summary: '', raw: '' };
+  const raw = String(message);
+  const dns = raw.match(/getaddrinfo\s+(?:ENOTFOUND|EAI_AGAIN)\s+([^\s:]+)/i);
+  if (dns) return { summary: `Could not reach "${dns[1]}" — check the server address in Connections`, raw };
+  if (/ECONNREFUSED/i.test(raw)) return { summary: 'Connection refused — check that the service is running and the URL is correct', raw };
+  if (/ETIMEDOUT|timed out/i.test(raw)) return { summary: 'The service took too long to respond and timed out', raw };
+  if (/\b(401|403)\b|unauthorized|invalid.*(token|key|password)/i.test(raw)) return { summary: 'Sign-in was rejected — reconnect or update your credentials in Connections', raw };
+  if (/\b429\b|rate limit/i.test(raw)) return { summary: 'Rate limit reached — the external app asked ForxFlow to slow down', raw };
+  return { summary: raw, raw };
+}
+
+// Everyday & marketing-first connector priority order so marketers see familiar tools first.
+const CONNECTOR_PRIORITY = [
+  'campaigns', 'social_planner', 'google', 'gmail', 'gsheets', 'gdrive', 'gcalendar',
+  'smtp', 'resend', 'linkedin', 'x', 'facebook', 'mattermost', 'slack', 'ai', 'openai', 'anthropic',
+  'telegram', 'discord', 'mastodon', 'apprise', 'core', 'rss',
+  'ollama', 'taiga', 'jira', 'github', 'gitlab', 'forgejo', 'http', 'aws', 'mcp',
+];
+
+export function sortConnectorsForUsers(list) {
+  const rank = (c) => {
+    const idx = CONNECTOR_PRIORITY.indexOf(c.id);
+    return idx === -1 ? 500 : idx;
+  };
+  return [...(list || [])].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
+}
+
+const JS_IDENT = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+
+export function formatJsonExpr(segments) {
+  return `{{ $json${segments.map((k) => (JS_IDENT.test(k) ? `.${k}` : `[${JSON.stringify(k)}]`)).join('')} }}`;
+}
+
+export function collectUpstreamFields(nodeId, edges, runMeta) {
+  if (!nodeId || !Array.isArray(edges) || !runMeta?.state?.nodes) return [];
+  const incoming = edges.filter((e) => e.target === nodeId);
+  if (!incoming.length) return [];
+  const out = [];
+  const seen = new Set();
+  const walk = (o, segs) => {
+    if (out.length >= 32 || !o || typeof o !== 'object') return;
+    for (const [k, v] of Object.entries(o)) {
+      if (out.length >= 32) break;
+      const next = [...segs, k];
+      if (v && typeof v === 'object' && !Array.isArray(v)) {
+        walk(v, next);
+      } else {
+        const expr = formatJsonExpr(next);
+        if (!seen.has(expr)) {
+          seen.add(expr);
+          const label = next.map((s, i) => (i === 0 ? s : JS_IDENT.test(s) ? `.${s}` : `[${JSON.stringify(s)}]`)).join('');
+          out.push({ label, expr, sample: Array.isArray(v) ? `[${v.length} items]` : v });
+        }
+      }
+    }
+  };
+  for (const edge of incoming) {
+    const upRun = runMeta.state.nodes[edge.source];
+    if (!upRun?.outputs) continue;
+    const handle = edge.sourceHandle || 'main';
+    const items = upRun.outputs[handle];
+    if (!Array.isArray(items) || !items.length) continue;
+    for (const item of items.slice(0, 5)) {
+      if (item?.json && typeof item.json === 'object') walk(item.json, []);
+    }
+  }
+  return out;
+}
+
 export function CopyRow({ value, label }) {
   const [done, setDone] = useState(false);
   return (
@@ -120,22 +203,26 @@ export function Fields({ fields, values, onChange, ctx = {} }) {
 }
 
 function FieldInput({ f, value, onChange, ctx }) {
+  const fieldId = useId();
   const v = value ?? f.default ?? (f.type === 'list' || f.type === 'keyvalue' ? [] : f.type === 'boolean' ? false : '');
   const isExpr = typeof v === 'string' && v.includes('{{');
+  const reqProps = f.required ? { 'aria-required': true } : {};
   let input;
+  let hasSingleControl = true;
   if (f.type === 'info') return <p className="hint field-info">{f.text}</p>;
   switch (f.type) {
     case 'boolean': return <label className="row" style={{ marginBottom: 14 }}><input type="checkbox" checked={!!v} onChange={(e) => onChange(e.target.checked)} /> <span>{f.label}</span></label>;
-    case 'select': input = <select value={v} onChange={(e) => onChange(e.target.value)}>{f.options.map((o) => <option key={o.value} value={o.value}>{o.label || '(none)'}</option>)}</select>; break;
-    case 'number': input = <input type="text" inputMode="numeric" className={isExpr ? 'expr code' : ''} value={v} placeholder={f.placeholder} onChange={(e) => onChange(/^-?\d+(\.\d+)?$/.test(e.target.value) ? Number(e.target.value) : e.target.value)} />; break;
-    case 'password': input = f.multiline ? <textarea className="code" rows={5} value={v} placeholder={f.placeholder} onChange={(e) => onChange(e.target.value)} autoComplete="off" spellCheck={false} /> : <input type="password" value={v} placeholder={f.placeholder} onChange={(e) => onChange(e.target.value)} autoComplete="new-password" />; break;
-    case 'text': input = <textarea rows={4} className={isExpr ? 'expr' : ''} value={v} placeholder={f.placeholder} onChange={(e) => onChange(e.target.value)} />; break;
-    case 'code': input = <textarea rows={12} className="code" spellCheck={false} value={v} onChange={(e) => onChange(e.target.value)} />; break;
+    case 'select': input = <select id={fieldId} {...reqProps} value={v} onChange={(e) => onChange(e.target.value)}>{f.options.map((o) => <option key={o.value} value={o.value}>{o.label || '(none)'}</option>)}</select>; break;
+    case 'number': input = <input id={fieldId} {...reqProps} type="text" inputMode="numeric" className={isExpr ? 'expr code' : ''} value={v} placeholder={f.placeholder} onChange={(e) => onChange(/^-?\d+(\.\d+)?$/.test(e.target.value) ? Number(e.target.value) : e.target.value)} />; break;
+    case 'password': input = f.multiline ? <textarea id={fieldId} {...reqProps} className="code" rows={5} value={v} placeholder={f.placeholder} onChange={(e) => onChange(e.target.value)} autoComplete="off" spellCheck={false} /> : <input id={fieldId} {...reqProps} type="password" value={v} placeholder={f.placeholder} onChange={(e) => onChange(e.target.value)} autoComplete="new-password" />; break;
+    case 'text': input = <textarea id={fieldId} {...reqProps} rows={4} className={isExpr ? 'expr' : ''} value={v} placeholder={f.placeholder} onChange={(e) => onChange(e.target.value)} />; break;
+    case 'code': input = <textarea id={fieldId} {...reqProps} rows={12} className="code" spellCheck={false} value={v} onChange={(e) => onChange(e.target.value)} />; break;
     case 'json': {
       const txt = typeof v === 'string' ? v : JSON.stringify(v, null, 2);
-      input = <JsonField text={txt} onChange={onChange} />; break;
+      input = <JsonField id={fieldId} text={txt} onChange={onChange} />; break;
     }
     case 'keyvalue': {
+      hasSingleControl = false;
       const rows = Array.isArray(v) ? v : Object.entries(v || {}).map(([key, value]) => ({ key, value }));
       input = (<div>{rows.map((r, i) => (
         <div className="kv-row" key={i}>
@@ -147,6 +234,7 @@ function FieldInput({ f, value, onChange, ctx }) {
       break;
     }
     case 'list': {
+      hasSingleControl = false;
       const rows = Array.isArray(v) ? v : [];
       input = (<div>{rows.map((r, i) => (
         <div className="list-item" key={i}>
@@ -159,29 +247,73 @@ function FieldInput({ f, value, onChange, ctx }) {
     default:
       if (f.widget === 'connectionPicker' && ctx.connections) {
         const opts = ctx.connections.filter((c) => !f.connector || c.connector === f.connector);
-        input = <select value={v} onChange={(e) => onChange(e.target.value)}><option value="">{opts.length ? 'Choose a connection…' : 'No matching connections yet — add one under Connections'}</option>{opts.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select>;
+        input = <select id={fieldId} {...reqProps} value={v} onChange={(e) => onChange(e.target.value)}><option value="">{opts.length ? 'Choose a connection…' : 'No matching connections yet — add one under Connections'}</option>{opts.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select>;
       } else if (f.widget === 'socialChannels' && ctx.connections) {
+        hasSingleControl = false;
         const social = ctx.connections.filter((c) => ['linkedin', 'x', 'facebook', 'mastodon', 'telegram', 'discord', 'slack', 'mattermost'].includes(c.connector));
         const sel = String(v || '').split(',').map((x) => x.trim()).filter(Boolean);
         input = social.length ? <div className="row wrap">{social.map((c) => <button type="button" key={c.id} className={`chip ${sel.includes(c.id) ? 'on' : ''}`} aria-pressed={sel.includes(c.id)}
           onClick={() => onChange((sel.includes(c.id) ? sel.filter((x) => x !== c.id) : [...sel, c.id]).join(','))}>{c.name}</button>)}</div> : <span className="hint">Connect channels in the Social planner first.</span>;
       } else if (f.widget === 'pieceOptions') {
-        input = <PieceOptions f={f} value={v} onChange={onChange} ctx={ctx} isExpr={isExpr} />;
+        input = <PieceOptions id={fieldId} f={f} value={v} onChange={onChange} ctx={ctx} isExpr={isExpr} />;
       } else if (f.widget === 'workflowPicker' && ctx.workflows) {
-        input = <select value={v} onChange={(e) => onChange(e.target.value)}><option value="">Choose a workflow…</option>{ctx.workflows.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}</select>;
-      } else input = <input type="text" className={isExpr ? 'expr code' : ''} value={v} readOnly={f.readonly} placeholder={f.placeholder} onChange={(e) => onChange(e.target.value)} />;
+        input = <select id={fieldId} {...reqProps} value={v} onChange={(e) => onChange(e.target.value)}><option value="">Choose a workflow…</option>{ctx.workflows.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}</select>;
+      } else input = <input id={fieldId} {...reqProps} type="text" className={isExpr ? 'expr code' : ''} value={v} readOnly={f.readonly} placeholder={f.placeholder} onChange={(e) => onChange(e.target.value)} />;
   }
+  const canInsertData = Array.isArray(ctx.availableFields) && ctx.availableFields.length > 0 && !f.readonly && !['boolean', 'select', 'password', 'code', 'json', 'keyvalue', 'list'].includes(f.type) && !['connectionPicker', 'socialChannels', 'workflowPicker'].includes(f.widget);
+  const insertToken = (expr) => {
+    const cur = String(v ?? '');
+    onChange(cur ? `${cur}${cur.endsWith(' ') ? '' : ' '}${expr}` : expr);
+  };
   return (
-    <label className="field">
-      <span className="lbl">{f.label}{f.required && <span className="err-text"> *</span>}</span>
+    <div className="field">
+      <div className="field-head">
+        {hasSingleControl ? (
+          <label className="lbl" htmlFor={fieldId}>{f.label}{f.required && <span className="err-text" aria-hidden="true"> *</span>}</label>
+        ) : (
+          <span className="lbl">{f.label}{f.required && <span className="err-text" aria-hidden="true"> *</span>}</span>
+        )}
+        {canInsertData && <InlineFieldPicker fields={ctx.availableFields} fieldLabel={f.label} onPick={insertToken} />}
+      </div>
       {input}
       {f.help && <span className="hint">{f.help}</span>}
-    </label>
+    </div>
+  );
+}
+
+function InlineFieldPicker({ fields, fieldLabel, onPick }) {
+  const [open, setOpen] = useState(false);
+  const boxRef = useRef(null);
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e) => { if (e.key === 'Escape') setOpen(false); };
+    const onDown = (e) => { if (boxRef.current && !boxRef.current.contains(e.target)) setOpen(false); };
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('mousedown', onDown);
+    return () => { window.removeEventListener('keydown', onKey); window.removeEventListener('mousedown', onDown); };
+  }, [open]);
+  return (
+    <span className="field-picker" ref={boxRef}>
+      <button type="button" className="field-picker-btn" aria-expanded={open} aria-label={fieldLabel ? `Insert data into ${fieldLabel}` : 'Insert data'} onClick={() => setOpen((o) => !o)}>
+        <Plus size={11} /> Insert data
+      </button>
+      {open && (
+        <div className="field-pop" role="listbox" aria-label="Insert data from previous step">
+          <div className="small muted" style={{ padding: '4px 8px 6px', borderBottom: '1px solid var(--line-2)' }}>Click a field to insert it</div>
+          {fields.map((item) => (
+            <button key={item.expr} type="button" role="option" className="field-pop-item" onClick={() => { onPick(item.expr); setOpen(false); }}>
+              <code>{item.label}</code>
+              {item.sample !== undefined && <span title={String(item.sample)}>{String(item.sample)}</span>}
+            </button>
+          ))}
+        </div>
+      )}
+    </span>
   );
 }
 
 // Options that a piece loads live from the app (channels, boards, lists…). Falls back to free text / expressions.
-function PieceOptions({ f, value, onChange, ctx, isExpr }) {
+function PieceOptions({ id, f, value, onChange, ctx, isExpr }) {
   const [state, setState] = useState({ loading: false, options: null, error: null });
   const multi = !!f.multi;
   const selected = multi ? String(value || '').split(',').map((x) => x.trim()).filter(Boolean) : [];
@@ -197,8 +329,8 @@ function PieceOptions({ f, value, onChange, ctx, isExpr }) {
   return (<div>
     <div className="row">
       {opts.length && !isExpr && !multi
-        ? <select value={value || ''} onChange={(e) => onChange(e.target.value)}><option value="">Choose…</option>{opts.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}{value && !opts.some((o) => o.value === value) && <option value={value}>{value}</option>}</select>
-        : <input type="text" className={isExpr ? 'expr code' : ''} value={value || ''} placeholder={multi ? 'Comma-separated IDs, or load the options' : 'An ID or {{ expression }}, or load the options'} onChange={(e) => onChange(e.target.value)} />}
+        ? <select id={id} value={value || ''} onChange={(e) => onChange(e.target.value)}><option value="">Choose…</option>{opts.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}{value && !opts.some((o) => o.value === value) && <option value={value}>{value}</option>}</select>
+        : <input id={id} type="text" className={isExpr ? 'expr code' : ''} value={value || ''} placeholder={multi ? 'Comma-separated IDs, or load the options' : 'An ID or {{ expression }}, or load the options'} onChange={(e) => onChange(e.target.value)} />}
       <button type="button" className="btn sm" onClick={load} disabled={state.loading} title={ctx.credentialId ? 'Load options from the app' : 'Choose a connection first, then load options'}>
         <RefreshCw size={13} className={state.loading ? 'spin' : ''} /> {state.loading ? 'Loading' : 'Load'}</button>
     </div>
@@ -208,13 +340,13 @@ function PieceOptions({ f, value, onChange, ctx, isExpr }) {
   </div>);
 }
 
-function JsonField({ text, onChange }) {
+function JsonField({ id, text, onChange }) {
   const [local, setLocal] = useState(text);
   const [err, setErr] = useState(null);
   const last = useRef(text);
   useEffect(() => { if (text !== last.current) { setLocal(text); last.current = text; } }, [text]);
   return (<>
-    <textarea className="code" rows={Math.min(14, Math.max(3, local.split('\n').length))} spellCheck={false} value={local}
+    <textarea id={id} className="code" rows={Math.min(14, Math.max(3, local.split('\n').length))} spellCheck={false} value={local}
       onChange={(e) => {
         const t = e.target.value; setLocal(t);
         try { const parsed = JSON.parse(t); setErr(null); last.current = JSON.stringify(parsed, null, 2); onChange(parsed); }

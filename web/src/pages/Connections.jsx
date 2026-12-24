@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Plus, Search, ExternalLink } from 'lucide-react';
-import { api, useApp, useLoad, AppIcon, StatusBadge, Modal, Fields, useToast, ago, CopyRow } from '../lib.jsx';
+import { api, useApp, useLoad, AppIcon, StatusBadge, Modal, Fields, useToast, ago, CopyRow, humanizeError, sortConnectorsForUsers } from '../lib.jsx';
 import CustomApps from './CustomApps.jsx';
 
 export default function Connections() {
@@ -25,16 +25,22 @@ export default function Connections() {
       <div className="page-head"><div><h1>Connections</h1><p>Accounts and API keys your workflows use in {ws.name}. Secrets are encrypted at rest and never shown again — you can replace them, not read them.</p></div>
         {canEdit && <button className="btn primary" onClick={() => setModal({})}><Plus size={16} /> Add connection</button>}</div>
       <div className="panel">
-        {data && !data.connections.length ? <div className="empty"><h3>No connections yet</h3><p>Connect Mattermost, Taiga, Forgejo, Google, an AI provider or any REST API.</p>{canEdit && <button className="btn primary" onClick={() => setModal({})}>Add connection</button>}</div> : (
-          <table className="t"><thead><tr><th>App</th><th>Name</th><th>Status</th><th>Account</th><th /></tr></thead>
-            <tbody>{(data?.connections || []).map((c) => (
-              <tr key={c.id}>
-                <td><div className="row"><AppIcon connector={connectorById[c.connector]} size={26} />{c.connectorName}</div></td>
-                <td><b>{c.name}</b>{c.inUse && <span className="small muted"> · in use</span>}</td>
-                <td><StatusBadge s={c.status} />{c.lastError && <div className="small err-text" style={{ maxWidth: 320 }}>{c.lastError}</div>}</td>
-                <td className="small muted">{c.meta?.account || '—'}{c.lastTestedAt && <div>tested {ago(c.lastTestedAt)}</div>}</td>
-                <td><div className="row" style={{ justifyContent: 'flex-end' }}>{canEdit && <><button className="btn sm" onClick={() => test(c)}>Test</button><button className="btn sm" onClick={() => setModal({ edit: c.id })}>Edit</button><button className="btn sm danger" onClick={() => remove(c)}>Delete</button></>}</div></td>
-              </tr>))}</tbody></table>)}
+        {data && !data.connections.length ? <div className="empty"><h3>No connections yet</h3><p>Connect Google, Email, LinkedIn, X, Slack, an AI model or any REST API.</p>{canEdit && <button className="btn primary" onClick={() => setModal({})}>Add connection</button>}</div> : (
+          <div className="table-wrap">
+            <table className="t"><thead><tr><th>App</th><th>Name</th><th>Status</th><th>Account</th><th /></tr></thead>
+              <tbody>{(data?.connections || []).map((c) => {
+                const err = c.lastError ? humanizeError(c.lastError) : null;
+                return (
+                  <tr key={c.id}>
+                    <td><div className="row"><AppIcon connector={connectorById[c.connector]} size={26} />{c.connectorName}</div></td>
+                    <td><b>{c.name}</b>{c.inUse && <span className="small muted"> · in use</span>}</td>
+                    <td><StatusBadge s={c.status} />{err && <div className="small err-text" title={err.raw} style={{ maxWidth: 320 }}>{err.summary}</div>}</td>
+                    <td className="small muted">{c.meta?.account || '—'}{c.lastTestedAt && <div>tested {ago(c.lastTestedAt)}</div>}</td>
+                    <td><div className="row" style={{ justifyContent: 'flex-end' }}>{canEdit && <><button className="btn sm" onClick={() => test(c)}>Test</button><button className="btn sm" onClick={() => setModal({ edit: c.id })}>Edit</button><button className="btn sm danger" onClick={() => remove(c)}>Delete</button></>}</div></td>
+                  </tr>
+                );
+              })}</tbody></table>
+          </div>)}
       </div>
       <CustomApps onConnect={(id) => setModal({ connector: id })} />
       {modal && <ConnectionModal workspaceId={ws.id} apps={modal.connector ? [modal.connector] : undefined} editId={modal.edit} onClose={() => setModal(null)} onSaved={() => { setModal(null); reload(); }} />}
@@ -45,9 +51,10 @@ export default function Connections() {
 export function ConnectionModal({ workspaceId, apps, editId, onClose, onSaved }) {
   const { connectors, connectorById } = useApp();
   const toast = useToast();
-  const authable = connectors.filter((c) => c.auth && (!apps || apps.includes(c.id)));
+  const authable = sortConnectorsForUsers(connectors.filter((c) => c.auth && (!apps || apps.includes(c.id))));
   const [app, setApp] = useState(apps?.length === 1 ? connectorById[apps[0]] : null);
   const [name, setName] = useState(''); const [data, setData] = useState({}); const [busy, setBusy] = useState(false); const [q, setQ] = useState('');
+  const [cat, setCat] = useState('All');
   const [saved, setSaved] = useState(null); const [meta, setMeta] = useState(null);
   useEffect(() => { api.get('/meta').then(setMeta).catch(() => {}); }, []);
   useEffect(() => { if (editId) api.get(`/connections/${editId}`).then((r) => { setApp(connectorById[r.connection.connector]); setName(r.connection.name); setData(r.connection.data); setSaved(r.connection); }); }, [editId]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -65,12 +72,19 @@ export function ConnectionModal({ workspaceId, apps, editId, onClose, onSaved })
     } catch (e) { toast(e.message, 'error'); }
     setBusy(false);
   };
-  const filtered = authable.filter((c) => !q || `${c.name} ${c.category}`.toLowerCase().includes(q.toLowerCase()));
+  const catOrder = ['Email', 'Social media', 'Productivity', 'AI', 'Communication', 'Project management', 'Cloud', 'Developer'];
+  const cats = ['All', ...catOrder.filter((c) => authable.some((a) => a.category === c)), ...[...new Set(authable.map((a) => a.category))].filter((c) => c && !catOrder.includes(c))];
+  const filtered = authable.filter((c) => (q || cat === 'All' || c.category === cat) && (!q || `${c.name} ${c.category} ${c.id}`.toLowerCase().includes(q.toLowerCase())));
   return (
     <Modal title={app ? `${saved ? 'Edit' : 'Connect'} ${app.name}` : 'Add a connection'} onClose={onClose} wide={!app}
       footer={app && <><button className="btn" onClick={onClose}>Cancel</button><button className="btn primary" disabled={busy || !name} onClick={save}>{busy ? 'Saving…' : isOAuth ? `Save and sign in with ${app.name}` : app.auth.testable ? 'Save and test' : 'Save'}</button></>}>
       {!app ? (<>
-        <div style={{ position: 'relative', marginBottom: 14 }}><Search size={15} style={{ position: 'absolute', left: 10, top: 10, color: 'var(--muted)' }} /><input autoFocus placeholder="Search apps" value={q} onChange={(e) => setQ(e.target.value)} style={{ paddingLeft: 32 }} aria-label="Search apps" /></div>
+        <div style={{ position: 'relative', marginBottom: 12 }}><Search size={15} style={{ position: 'absolute', left: 10, top: 10, color: 'var(--muted)' }} /><input autoFocus placeholder="Search apps" value={q} onChange={(e) => setQ(e.target.value)} style={{ paddingLeft: 32 }} aria-label="Search apps" /></div>
+        {!apps && cats.length > 2 && (
+          <div className="row wrap" style={{ marginBottom: 14, gap: 6 }}>
+            {cats.map((c) => <button key={c} type="button" className={`chip ${cat === c && !q ? 'on' : ''}`} aria-pressed={cat === c && !q} onClick={() => { setCat(c); setQ(''); }}>{c}</button>)}
+          </div>
+        )}
         <div className="app-grid">{filtered.map((c) => <button key={c.id} onClick={() => setApp(c)}><AppIcon connector={c} size={28} /><span><b>{c.name}</b><div className="small muted">{c.category}</div></span></button>)}</div>
       </>) : (<>
         <div className="row" style={{ marginBottom: 16, alignItems: 'flex-start' }}><AppIcon connector={app} size={36} /><div className="grow"><p className="small">{app.description}</p>

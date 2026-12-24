@@ -26,14 +26,14 @@ export default function CustomApps({ onConnect }) {
   return (
     <section className="panel custom-apps" aria-labelledby="custom-apps-h" data-tour="custom-apps">
       <div className="panel-h">
-        <div><h2 id="custom-apps-h">Custom apps</h2><p className="small muted">Add any API that has an OpenAPI description, or an Activepieces integration. They appear in the step library like built-in apps.</p></div>
+        <div><div className="row" style={{ gap: 8 }}><h2 id="custom-apps-h">Custom apps</h2><span className="badge plain">Advanced</span></div><p className="small muted">Add any API that has an OpenAPI description, or an Activepieces integration. They appear in the step library like built-in apps.</p></div>
         <div className="row">
           {canEdit && <button className="btn" onClick={() => setModal({ kind: 'openapi' })}><FileCode2 size={15} /> Import an API</button>}
           {user.isAdmin && <button className="btn" onClick={() => setModal({ kind: 'pieces' })}><Puzzle size={15} /> Activepieces</button>}
         </div>
       </div>
       {data && !apps.length && <div className="empty compact"><p>No custom apps yet. If a tool has a REST API with an OpenAPI (Swagger) file, you can connect it in a minute.</p></div>}
-      {apps.length > 0 && <table className="t"><thead><tr><th>App</th><th>Type</th><th>Actions</th><th>Used by</th><th>Source</th><th /></tr></thead>
+      {apps.length > 0 && <div className="table-wrap"><table className="t"><thead><tr><th>App</th><th>Type</th><th>Actions</th><th>Used by</th><th>Source</th><th /></tr></thead>
         <tbody>{apps.map((a) => (
           <tr key={a.id} className={a.enabled ? '' : 'muted-row'}>
             <td><div className="row"><AppIcon connector={connectorById[a.id] || { icon: a.kind === 'openapi' ? 'braces' : 'puzzle', color: a.kind === 'openapi' ? '#475569' : '#6e41e2' }} size={26} />
@@ -49,7 +49,7 @@ export default function CustomApps({ onConnect }) {
               {mayManage(a) && <button className="btn sm" onClick={() => toggle(a)}>{a.enabled ? 'Turn off' : 'Turn on'}</button>}
               {mayManage(a) && <button className="btn sm danger" onClick={() => remove(a)}>Remove</button>}
             </div></td>
-          </tr>))}</tbody></table>}
+          </tr>))}</tbody></table></div>}
       {modal?.kind === 'openapi' && <ImportApiModal existing={modal.app} canShare={data?.canManageShared} onClose={() => setModal(null)} onDone={done} />}
       {modal?.kind === 'pieces' && <PiecesModal onClose={() => setModal(null)} onDone={done} />}
     </section>

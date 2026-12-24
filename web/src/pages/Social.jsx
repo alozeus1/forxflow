@@ -38,15 +38,28 @@ export default function Social() {
   const today = dayKey(new Date());
   const reload = () => { posts.reload(); channels.reload(); };
 
+  const hasChannels = (channels.data?.channels?.length || 0) > 0;
   return (
     <div className="page" style={{ maxWidth: 1400 }}>
       <div className="page-head">
         <div><h1>Social planner</h1><p>Write once, tailor per channel, and schedule ahead. Posts publish automatically at their time and retry if a platform hiccups.</p></div>
-        {canEdit && <button className="btn primary" onClick={() => setComposer({ scheduledAt: Date.now() + 3600000 })} disabled={!channels.data?.channels.length}><Plus size={16} /> New post</button>}
+        {canEdit && (
+          <div className="row wrap">
+            {!hasChannels && channels.data && <button className="btn primary" onClick={() => setAddChannel(true)}><Plus size={16} /> Add channel</button>}
+            <button
+              className={hasChannels ? 'btn primary' : 'btn'}
+              onClick={() => setComposer({ scheduledAt: Date.now() + 3600000 })}
+              disabled={!hasChannels}
+              title={!hasChannels ? 'Connect a social channel first to write and schedule posts' : ''}
+            >
+              <Plus size={16} /> New post
+            </button>
+          </div>
+        )}
       </div>
 
       <section className="panel" style={{ marginBottom: 18 }}>
-        <div className="panel-h"><h3>Channels</h3>{canEdit && <button className="btn sm" onClick={() => setAddChannel(true)}><Plus size={14} /> Add channel</button>}</div>
+        <div className="panel-h"><h3>Channels</h3>{canEdit && <button className={hasChannels ? 'btn sm' : 'btn sm primary'} onClick={() => setAddChannel(true)}><Plus size={14} /> Add channel</button>}</div>
         <div className="panel-b">
           {channels.data && !channels.data.channels.length ? <p className="muted">No channels yet. Add LinkedIn, X, a Facebook Page, Instagram (through Facebook), Mastodon, Telegram, Discord, Slack or a Mattermost channel.</p> : (
             <div className="row wrap">{(channels.data?.channels || []).map((c) => (
@@ -95,16 +108,24 @@ export default function Social() {
           })}
         </div>
       ) : (
-        <div className="panel">{posts.data && !posts.data.posts.length ? <div className="empty"><h3>No posts yet</h3><p>Create one with "New post".</p></div> : (
-          <table className="t"><thead><tr><th>When</th><th>Post</th><th>Channels</th><th>Status</th><th /></tr></thead><tbody>
-            {[...(posts.data?.posts || [])].reverse().map((p) => (
-              <tr key={p.id} className="click" onClick={() => setComposer(p)}>
-                <td className="small">{p.scheduledAt ? new Date(p.scheduledAt).toLocaleString() : 'Draft'}</td>
-                <td style={{ maxWidth: 420 }}><div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{p.content}</div>{p.source !== 'planner' && <span className="small muted">from {p.source}</span>}</td>
-                <td><span className="app-stack">{p.channels.map((c) => <AppIcon key={c.connectionId} connector={connectorById[chById[c.connectionId]?.connector]} size={20} />)}</span></td>
-                <td><span className={`badge ${STATUS_CLASS[p.status]}`}>{STATUS_LABEL[p.status] || p.status}</span></td>
-                <td className="small muted">{ago(p.updatedAt)}</td>
-              </tr>))}</tbody></table>)}</div>
+        <div className="panel">{posts.data && !posts.data.posts.length ? (
+          <div className="empty">
+            <h3>{hasChannels ? 'No posts yet' : 'Connect your first social channel'}</h3>
+            <p>{hasChannels ? 'Create one with "New post" to schedule or publish right away.' : 'Add LinkedIn, X, Facebook, Instagram or Slack first so you have a place to publish.'}</p>
+            {canEdit && !hasChannels && <button className="btn primary" onClick={() => setAddChannel(true)}><Plus size={15} /> Add channel</button>}
+          </div>
+        ) : (
+          <div className="table-wrap">
+            <table className="t"><thead><tr><th>When</th><th>Post</th><th>Channels</th><th>Status</th><th /></tr></thead><tbody>
+              {[...(posts.data?.posts || [])].reverse().map((p) => (
+                <tr key={p.id} className="click" onClick={() => setComposer(p)}>
+                  <td className="small">{p.scheduledAt ? new Date(p.scheduledAt).toLocaleString() : 'Draft'}</td>
+                  <td style={{ maxWidth: 420 }}><div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{p.content}</div>{p.source !== 'planner' && <span className="small muted">from {p.source}</span>}</td>
+                  <td><span className="app-stack">{p.channels.map((c) => <AppIcon key={c.connectionId} connector={connectorById[chById[c.connectionId]?.connector]} size={20} />)}</span></td>
+                  <td><span className={`badge ${STATUS_CLASS[p.status]}`}>{STATUS_LABEL[p.status] || p.status}</span></td>
+                  <td className="small muted">{ago(p.updatedAt)}</td>
+                </tr>))}</tbody></table>
+          </div>)}</div>
       )}
 
       {composer && <Composer post={composer} channels={channels.data?.channels || []} platforms={platforms.data?.platforms || {}} canEdit={canEdit} onClose={() => setComposer(null)} onSaved={(msg) => { setComposer(null); toast(msg); reload(); }} />}

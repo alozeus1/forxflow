@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, Link } from 'react-router-dom';
 import { ReactFlow, ReactFlowProvider, Background, Controls, MiniMap, Handle, Position, useReactFlow } from '@xyflow/react';
 import { ChevronLeft, Play, Save, Search, Trash2, Copy, Settings2, History, Download, MoreHorizontal, Plus, TriangleAlert, Radio, Rows3, Network, CircleHelp, Power } from 'lucide-react';
-import { api, useApp, useToast, AppIcon, Toggle, Fields, Modal, Json, StatusBadge, CopyRow, dur, ago } from '../lib.jsx';
+import { api, useApp, useToast, AppIcon, Toggle, Fields, Modal, Json, StatusBadge, CopyRow, dur, ago, humanizeError, sortConnectorsForUsers, collectUpstreamFields } from '../lib.jsx';
 import { ConnectionModal } from './Connections.jsx';
 
 const uid = () => 'n_' + Math.random().toString(36).slice(2, 9);
@@ -77,9 +77,10 @@ const nodeTypes = { ff: FFNode };
 function Palette({ onAdd, hasTrigger }) {
   const { types, connectors } = useCatalog();
   const [q, setQ] = useState('');
-  const [open, setOpen] = useState({ core: true, ai: true, mattermost: true });
+  const [open, setOpen] = useState({ campaigns: true, social_planner: true, ai: true, core: true });
   const ql = q.toLowerCase();
-  const groups = connectors.map((c) => ({ c, items: [...c.triggers, ...c.actions].filter((x) => !ql || `${c.name} ${x.name} ${x.description || ''}`.toLowerCase().includes(ql)) })).filter((g) => g.items.length && g.c.id !== 'google');
+  const ordered = useMemo(() => sortConnectorsForUsers(connectors), [connectors]);
+  const groups = ordered.map((c) => ({ c, items: [...c.triggers, ...c.actions].filter((x) => !ql || `${c.name} ${x.name} ${x.description || ''}`.toLowerCase().includes(ql)) })).filter((g) => g.items.length && g.c.id !== 'google');
   return (
     <aside className="palette" aria-label="Add steps">
       <div className="search"><div style={{ position: 'relative' }}><Search size={14} style={{ position: 'absolute', left: 9, top: 10, color: 'var(--muted)' }} /><input placeholder="Search apps and actions" value={q} onChange={(e) => setQ(e.target.value)} style={{ paddingLeft: 28 }} aria-label="Search apps and actions" /></div>
@@ -141,6 +142,7 @@ function EditorInner({ id }) {
         api.get(`/workflows?workspaceId=${r.workflow.workspaceId}`).then((d) => setWorkflows(d.workflows.filter((w) => w.id !== id)));
         const last = await api.get(`/executions?workspaceId=${r.workflow.workspaceId}&workflowId=${id}&limit=1`);
         if (last.executions[0]) setRun((await api.get(`/executions/${last.executions[0].id}`)).execution);
+        else setRun(null);
       } catch (e) { toast(e.message, 'error'); nav('/app/workflows'); }
     })();
   }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -303,7 +305,7 @@ function EditorInner({ id }) {
           });
           setSelected(nid);
         }} />}
-        {selNode && <Inspector key={selNode.id} wsId={ws.id} node={selNode} nt={types[selNode.type]} canEdit={canEdit} run={runStates[selNode.id]} runMeta={run}
+        {selNode && <Inspector key={selNode.id} wsId={ws.id} node={selNode} edges={def.edges} nt={types[selNode.type]} canEdit={canEdit} run={runStates[selNode.id]} runMeta={run}
           webhook={webhooks.find((w) => w.nodeId === selNode.id)} wfId={id} connections={connections} workflows={workflows} dirty={dirty}
           onChange={(patch) => updateNode(selNode.id, patch)} onClose={() => setSelected(null)}
           onDelete={() => { change((d) => { d.nodes = d.nodes.filter((n) => n.id !== selNode.id); d.edges = d.edges.filter((e) => e.source !== selNode.id && e.target !== selNode.id); return d; }); setSelected(null); }}
@@ -343,10 +345,24 @@ function StepsView({ def, types, selected, setSelected, canEdit, onAdd }) {
         {!order.length && <div className="empty"><h3>Add a trigger to begin</h3><p>Choose what starts this workflow.</p>{canEdit && <button className="btn primary" onClick={() => setPicker({ triggers: true })}><Plus size={15} /> Choose trigger</button>}</div>}
         {order.map((n, i) => {
           const nt = types[n.type];
+          const outgoing = def.edges.filter((e) => e.source === n.id);
+          const hasBranchLabels = outgoing.length > 1 || outgoing.some((e) => e.sourceHandle && e.sourceHandle !== 'main');
           return (<React.Fragment key={n.id}>
             <div className={`step ${selected === n.id ? 'sel' : ''}`} onClick={() => setSelected(n.id)} role="button" tabIndex={0} onKeyDown={(e) => e.key === 'Enter' && setSelected(n.id)}>
               <span className="num">{i + 1}</span><AppIcon connector={nt?.connector} type={n.type} size={32} />
-              <div className="grow"><div style={{ fontWeight: 600 }}>{n.name}</div><div className="small muted">{nt?.kind === 'trigger' ? 'When this happens: ' : 'Then: '}{nt?.connector.name} · {nt?.name}</div></div>
+              <div className="grow">
+                <div style={{ fontWeight: 600 }}>{n.name}</div>
+                <div className="small muted">{nt?.kind === 'trigger' ? 'When this happens: ' : 'Then: '}{nt?.connector.name} · {nt?.name}</div>
+                {hasBranchLabels && (
+                  <div className="branch-pills">
+                    {outgoing.map((e) => {
+                      const targetNode = def.nodes.find((x) => x.id === e.target);
+                      const lbl = outLabel(n, e.sourceHandle) || 'next';
+                      return <span key={e.id} className={`branch-pill ${e.sourceHandle === 'false' || e.sourceHandle === 'fallback' ? 'alt' : ''}`}>{lbl} → {targetNode?.name || 'step'}</span>;
+                    })}
+                  </div>
+                )}
+              </div>
               {n.disabled && <span className="badge plain">Disabled</span>}
             </div>
             {canEdit && (linear || i === order.length - 1) && <div className="step-gap"><button aria-label={`Add a step after ${n.name}`} onClick={() => setPicker({ after: n.id })}><Plus size={15} /></button></div>}
@@ -361,7 +377,7 @@ function StepsView({ def, types, selected, setSelected, canEdit, onAdd }) {
 function StepPicker({ triggers, onPick, onClose }) {
   const { connectors } = useApp();
   const [app, setApp] = useState(null); const [q, setQ] = useState('');
-  const apps = connectors.filter((c) => c.id !== 'google' && (triggers ? c.triggers.length : c.actions.length) && (!q || c.name.toLowerCase().includes(q.toLowerCase())));
+  const apps = sortConnectorsForUsers(connectors.filter((c) => c.id !== 'google' && (triggers ? c.triggers.length : c.actions.length) && (!q || c.name.toLowerCase().includes(q.toLowerCase()))));
   return (
     <Modal title={app ? `${app.name}: choose ${triggers ? 'an event' : 'an action'}` : triggers ? 'What starts this workflow?' : 'Choose an app'} onClose={onClose} wide>
       {!app ? (<>
@@ -377,12 +393,13 @@ function StepPicker({ triggers, onPick, onClose }) {
 }
 
 // ---------- inspector ----------
-function Inspector({ wsId, node, nt, canEdit, run, runMeta, webhook, wfId, connections, workflows, dirty, onChange, onClose, onDelete, onDuplicate, onNewConnection, onSave, onRunFinished }) {
+function Inspector({ wsId, node, edges, nt, canEdit, run, runMeta, webhook, wfId, connections, workflows, dirty, onChange, onClose, onDelete, onDuplicate, onNewConnection, onSave, onRunFinished }) {
   const { connectorById } = useApp();
   const toast = useToast();
   const [tab, setTab] = useState(run?.status === 'error' ? 'data' : 'params');
   const [listening, setListening] = useState(false);
   useEffect(() => { if (run?.status === 'error') setTab('data'); }, [run?.status, runMeta?.id]);
+  const availableFields = useMemo(() => collectUpstreamFields(node.id, edges, runMeta), [node.id, edges, runMeta]);
   if (!nt) return <aside className="inspector"><div className="ib">Unknown node type <code>{node.type}</code>. Delete it or install the connector.</div></aside>;
   const needConn = needsConnection(nt, connectorById);
   const apps = authApps(nt);
@@ -430,21 +447,28 @@ function Inspector({ wsId, node, nt, canEdit, run, runMeta, webhook, wfId, conne
             </div>) : <p className="hint" style={{ marginBottom: 14 }}>Save the workflow to generate this webhook's URL.</p>)}
           {nt.triggerKind === 'poll' && <button type="button" className="btn sm" style={{ marginBottom: 14 }} onClick={testPoll}>Test connection to this source</button>}
           {nt.triggerKind === 'schedule' && <p className="hint" style={{ marginBottom: 12 }}>Runs only while the workflow is active.</p>}
-          <Fields fields={nt.fields.filter((f) => f.key !== 'token')} values={node.params} onChange={(params) => onChange({ params })} ctx={{ workflows, connections, workspaceId: wsId, credentialId: node.credentialId, params: node.params }} />
-          <ExpressionHelp run={runMeta} />
+          <Fields fields={nt.fields.filter((f) => f.key !== 'token')} values={node.params} onChange={(params) => onChange({ params })} ctx={{ workflows, connections, workspaceId: wsId, credentialId: node.credentialId, params: node.params, availableFields }} />
+          <ExpressionHelp fields={availableFields} />
         </fieldset>)}
         {tab === 'settings' && (<fieldset disabled={!canEdit} style={{ border: 0, padding: 0, margin: 0 }}>
           {nt.kind === 'trigger' ? <p className="muted small">Triggers have no retry settings. Use the workflow settings to choose an error workflow.</p> : (<>
             <label className="field"><span className="lbl">If this step fails</span>
               <select value={s.onError || 'stop'} onChange={(e) => onChange({ settings: { ...s, onError: e.target.value } })}>
                 <option value="stop">Stop the workflow (default)</option><option value="continue">Continue — pass items on with an "error" field</option><option value="errorOutput">Route to an "on error" branch</option></select></label>
-            <label className="field"><span className="lbl">Retries</span><input type="number" min="0" max="10" value={s.retries ?? 0} onChange={(e) => onChange({ settings: { ...s, retries: Number(e.target.value) } })} /><span className="hint">Network errors, timeouts, HTTP 429 and 5xx are retried with exponential backoff. Bad requests (4xx) are not.</span></label>
-            <label className="field"><span className="lbl">First retry delay (ms)</span><input type="number" min="0" value={s.retryDelayMs ?? 2000} onChange={(e) => onChange({ settings: { ...s, retryDelayMs: Number(e.target.value) } })} /></label>
-            <label className="field"><span className="lbl">Timeout (ms)</span><input type="number" min="1000" value={s.timeoutMs ?? 300000} onChange={(e) => onChange({ settings: { ...s, timeoutMs: Number(e.target.value) } })} /></label>
+            <label className="field"><span className="lbl">Automatic retries</span><input type="number" min="0" max="10" value={s.retries ?? 0} onChange={(e) => onChange({ settings: { ...s, retries: Number(e.target.value) } })} /><span className="hint">Automatically retries temporary network glitches and rate limits.</span></label>
           </>)}
           <label className="row" style={{ marginTop: 6 }}><input type="checkbox" checked={!!node.disabled} onChange={(e) => onChange({ disabled: e.target.checked })} /> Disable this step (data passes straight through)</label>
           <label className="field" style={{ marginTop: 14 }}><span className="lbl">Notes</span><textarea rows={3} value={node.notes || ''} onChange={(e) => onChange({ notes: e.target.value })} placeholder="Why this step exists — helps teammates" /></label>
-          <p className="hint">Node ID: <code>{node.id}</code></p>
+          <details className="adv-box">
+            <summary>Advanced timing &amp; technical ID</summary>
+            {nt.kind !== 'trigger' && (
+              <>
+                <label className="field"><span className="lbl">First retry delay (ms)</span><input type="number" min="0" value={s.retryDelayMs ?? 2000} onChange={(e) => onChange({ settings: { ...s, retryDelayMs: Number(e.target.value) } })} /></label>
+                <label className="field"><span className="lbl">Timeout (ms)</span><input type="number" min="1000" value={s.timeoutMs ?? 300000} onChange={(e) => onChange({ settings: { ...s, timeoutMs: Number(e.target.value) } })} /></label>
+              </>
+            )}
+            <p className="hint">Step ID: <code>{node.id}</code></p>
+          </details>
         </fieldset>)}
         {tab === 'data' && <NodeData run={run} runMeta={runMeta} />}
       </div>
@@ -452,26 +476,68 @@ function Inspector({ wsId, node, nt, canEdit, run, runMeta, webhook, wfId, conne
   );
 }
 
+function flattenEntries(obj, prefix = '', out = []) {
+  if (!obj || typeof obj !== 'object' || out.length >= 24) return out;
+  for (const [k, v] of Object.entries(obj)) {
+    if (out.length >= 24) break;
+    const key = prefix ? `${prefix}.${k}` : k;
+    if (v && typeof v === 'object' && !Array.isArray(v)) flattenEntries(v, key, out);
+    else out.push([key, Array.isArray(v) ? JSON.stringify(v) : String(v ?? '')]);
+  }
+  return out;
+}
+
 function NodeData({ run, runMeta }) {
+  const [fmt, setFmt] = useState('both');
   if (!run) return <div className="empty" style={{ padding: 20 }}><h3>No data yet</h3><p>Run the workflow to see what this step received and produced.</p></div>;
   const outs = Object.entries(run.outputs || {});
+  const err = run.error ? humanizeError(run.error.message) : null;
   return (
     <div className="stack">
       <div className="row wrap"><StatusBadge s={run.status} /><span className="small muted">{dur(run.durationMs)} · {run.inputCount ?? 0} in · attempt {run.attempts || 1}</span>{runMeta && <Link className="small" to={`/app/executions/${runMeta.id}`}>Open run ({ago(runMeta.createdAt)})</Link>}</div>
-      {run.error && <div style={{ background: 'var(--bad-wash)', padding: 12, borderRadius: 8 }}><b className="err-text">Error</b><p className="small" style={{ marginTop: 4, wordBreak: 'break-word' }}>{run.error.message}</p></div>}
+      {err && (
+        <div style={{ background: 'var(--bad-wash)', padding: 12, borderRadius: 8 }}>
+          <b className="err-text">Error</b>
+          <p className="small" style={{ marginTop: 4, wordBreak: 'break-word' }}>{err.summary}</p>
+          {err.raw !== err.summary && <details className="small muted" style={{ marginTop: 6 }}><summary style={{ cursor: 'pointer' }}>Technical details</summary><code style={{ display: 'block', marginTop: 4 }}>{err.raw}</code></details>}
+        </div>
+      )}
+      {outs.some(([, items]) => items.length > 0) && (
+        <div className="seg" role="tablist" aria-label="Data view format" style={{ marginBottom: 0 }}>
+          {[['both', 'Summary + JSON'], ['table', 'Table'], ['json', 'Raw JSON']].map(([k, l]) => (
+            <button key={k} type="button" role="tab" aria-selected={fmt === k} className={fmt === k ? 'on' : ''} onClick={() => setFmt(k)}>{l}</button>
+          ))}
+        </div>
+      )}
       {run.truncated && <p className="hint">Output was large; showing the first 20 items of each branch.</p>}
-      {outs.map(([h, items]) => (<div key={h}><div className="small" style={{ fontWeight: 600, marginBottom: 6 }}>{h === 'main' ? 'Output' : `Output: ${h}`} — {run.outputCounts?.[h] ?? items.length} item(s)</div>{items.length ? <Json value={items.slice(0, 20).map((i) => i.json)} /> : <p className="hint">No items on this branch.</p>}</div>))}
+      {outs.map(([h, items]) => {
+        const rows = items[0]?.json && typeof items[0].json === 'object' ? flattenEntries(items[0].json) : [];
+        return (
+          <div key={h} className="stack">
+            <div className="small" style={{ fontWeight: 600 }}>{h === 'main' ? 'Output' : `Output: ${h}`} — {run.outputCounts?.[h] ?? items.length} item(s)</div>
+            {items.length ? (
+              <>
+                {fmt !== 'json' && rows.length > 0 && (
+                  <div className="kv-summary">
+                    <table>
+                      <tbody>
+                        {rows.map(([k, val]) => <tr key={k}><td>{k}</td><td>{val}</td></tr>)}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+                {fmt !== 'table' && <Json value={items.slice(0, 20).map((i) => i.json)} />}
+              </>
+            ) : <p className="hint">No items on this branch.</p>}
+          </div>
+        );
+      })}
     </div>
   );
 }
 
-function ExpressionHelp({ run }) {
+function ExpressionHelp({ fields = [] }) {
   const [open, setOpen] = useState(false);
-  const fields = useMemo(() => {
-    const first = run?.state?.nodes && Object.values(run.state.nodes).find((n) => n.outputs?.main?.[0]);
-    const out = []; const walk = (o, p) => { if (out.length > 40 || !o || typeof o !== 'object') return; for (const [k, v] of Object.entries(o)) { const path = p ? `${p}.${k}` : k; if (v && typeof v === 'object' && !Array.isArray(v)) walk(v, path); else out.push(path); } };
-    walk(first?.outputs?.main?.[0]?.json, ''); return out;
-  }, [run]);
   return (
     <div style={{ marginTop: 6, borderTop: '1px solid var(--line-2)', paddingTop: 12 }}>
       <button type="button" className="btn ghost sm" onClick={() => setOpen(!open)} aria-expanded={open}><CircleHelp size={14} /> Using data from earlier steps</button>
@@ -484,7 +550,7 @@ function ExpressionHelp({ run }) {
           <li><code>{'{{ $vars.FORGEJO_TOKEN }}'}</code> — a workspace variable</li>
           <li><code>{'{{ $fn.formatDate($now, "DD/MM/YYYY") }}'}</code>, <code>{'{{ $today }}'}</code></li>
         </ul>
-        {fields.length > 0 && <><p>Fields seen in the last run's trigger (click to copy):</p><div className="row wrap" style={{ gap: 4, marginTop: 4 }}>{fields.map((f) => <button key={f} type="button" className="badge plain" style={{ border: 0, cursor: 'pointer', fontFamily: 'var(--mono)' }} onClick={() => navigator.clipboard?.writeText(`{{ $json.${f} }}`)}>{f}</button>)}</div></>}
+        {fields.length > 0 && <><p>Fields from the previous step's last run (click to copy):</p><div className="row wrap" style={{ gap: 4, marginTop: 4 }}>{fields.map((f) => <button key={f.expr} type="button" className="badge plain" style={{ border: 0, cursor: 'pointer', fontFamily: 'var(--mono)' }} onClick={() => navigator.clipboard?.writeText(f.expr)}>{f.label}</button>)}</div></>}
       </div>}
     </div>
   );

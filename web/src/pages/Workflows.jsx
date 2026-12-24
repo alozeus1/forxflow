@@ -38,18 +38,20 @@ export default function Workflows() {
         {data && !list.length ? (
           <div className="empty"><h3>{q ? 'No workflows match' : 'No workflows in this workspace yet'}</h3><p>{q ? 'Try a different search.' : 'Create one from scratch or start from a template.'}</p>{!q && canEdit && <button className="btn primary" onClick={() => nav('/app/templates')}>Browse templates</button>}</div>
         ) : (
-          <table className="t">
-            <thead><tr><th style={{ width: 70 }}>Active</th><th>Name</th><th>Apps</th><th>Last run</th><th>Updated</th></tr></thead>
-            <tbody>{list.map((w) => (
-              <tr key={w.id} className="click" onClick={() => nav(`/app/workflows/${w.id}`)}>
-                <td onClick={(e) => e.stopPropagation()}><Toggle on={w.active} onChange={(v) => toggle(w, v)} label={`Activate ${w.name}`} disabled={!canEdit} /></td>
-                <td><b>{w.name}</b>{w.description && <div className="small muted" style={{ maxWidth: 480, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{w.description}</div>}
-                  {w.tags.length > 0 && <div className="row" style={{ gap: 4, marginTop: 4 }}>{w.tags.slice(0, 3).map((t) => <span key={t} className="badge plain" style={{ fontSize: 11 }}>{t}</span>)}</div>}</td>
-                <td><span className="app-stack">{w.nodeTypes.slice(0, 5).map((t) => <AppIcon key={t} connector={connectorById[t]} size={22} />)}</span></td>
-                <td>{w.lastStatus ? <><StatusBadge s={w.lastStatus} /> <span className="small muted">{ago(w.lastRunAt)}</span></> : <span className="small muted">Never</span>}</td>
-                <td className="small muted">{ago(w.updatedAt)} · v{w.version}</td>
-              </tr>))}</tbody>
-          </table>)}
+          <div className="table-wrap">
+            <table className="t">
+              <thead><tr><th style={{ width: 70 }}>Active</th><th>Name</th><th>Apps</th><th>Last run</th><th>Updated</th></tr></thead>
+              <tbody>{list.map((w) => (
+                <tr key={w.id} className="click" onClick={() => nav(`/app/workflows/${w.id}`)}>
+                  <td onClick={(e) => e.stopPropagation()}><Toggle on={w.active} onChange={(v) => toggle(w, v)} label={`Toggle ${w.name}`} disabled={!canEdit} /></td>
+                  <td><b>{w.name}</b>{w.description && <div className="small muted" style={{ maxWidth: 480, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{w.description}</div>}
+                    {w.tags.length > 0 && <div className="row" style={{ gap: 4, marginTop: 4 }}>{w.tags.slice(0, 3).map((t) => <span key={t} className="badge plain" style={{ fontSize: 11 }}>{t}</span>)}</div>}</td>
+                  <td><span className="app-stack">{w.nodeTypes.slice(0, 5).map((t) => <AppIcon key={t} connector={connectorById[t]} size={22} />)}</span></td>
+                  <td>{w.lastStatus ? <><StatusBadge s={w.lastStatus} /> <span className="small muted">{ago(w.lastRunAt)}</span></> : <span className="small muted">Never</span>}</td>
+                  <td className="small muted">{ago(w.updatedAt)} · v{w.version}</td>
+                </tr>))}</tbody>
+            </table>
+          </div>)}
       </div>
     </div>
   );

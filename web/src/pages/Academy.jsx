@@ -7,9 +7,16 @@ export default function Academy() {
   const toast = useToast();
   const [teacher, setTeacher] = useState(false);
   const [tab, setTab] = useState('learn');
+  const [track, setTrack] = useState('all');
   const { data, reload } = useLoad(() => api.get(`/academy${teacher ? '?teacher=1' : ''}`), [teacher]);
   const [sel, setSel] = useState(null);
-  const labs = (data?.modules || []).flatMap((m) => m.labs.map((l) => ({ ...l, module: m })));
+  const isTechLab = (l) => /openapi|swagger|webhook|mcp|api key|expression|variable|secret|error/i.test(`${l.title} ${l.goal}`);
+  const allLabs = (data?.modules || []).flatMap((m) => m.labs.map((l) => ({ ...l, module: m })));
+  const visibleModules = (data?.modules || []).map((m) => ({
+    ...m,
+    labs: m.labs.filter((l) => track === 'all' || (track === 'marketing' ? !isTechLab(l) : isTechLab(l))),
+  })).filter((m) => m.labs.length > 0);
+  const labs = allLabs;
   useEffect(() => { if (data && !sel) setSel((labs.find((l) => !data.completed[l.id]) || labs[0])?.id); }, [data]); // eslint-disable-line react-hooks/exhaustive-deps
   const lab = labs.find((l) => l.id === sel);
   const doneCount = labs.filter((l) => data?.completed[l.id]).length;
@@ -34,8 +41,13 @@ export default function Academy() {
               <div className="spread"><b>Your progress</b><span className="small muted">{doneCount} of {labs.length} labs</span></div>
               <div className="progress" style={{ marginTop: 8 }} role="progressbar" aria-valuenow={doneCount} aria-valuemax={labs.length}><i style={{ width: `${labs.length ? (doneCount / labs.length) * 100 : 0}%` }} /></div>
               {doneCount === labs.length && labs.length > 0 && <p className="small" style={{ marginTop: 8, color: 'var(--ok)' }}><Award size={14} /> Path complete — you're ready to build for the team.</p>}
+              <div className="row wrap" style={{ gap: 5, marginTop: 12 }}>
+                {[['all', 'All labs'], ['marketing', 'Everyday'], ['tech', 'Technical']].map(([k, l]) => (
+                  <button key={k} type="button" className={`chip ${track === k ? 'on' : ''}`} style={{ padding: '4px 9px', fontSize: 12 }} aria-pressed={track === k} onClick={() => setTrack(k)}>{l}</button>
+                ))}
+              </div>
             </div>
-            {(data?.modules || []).map((m, mi) => (
+            {visibleModules.map((m, mi) => (
               <div className="ac-mod" key={m.id}>
                 <h3>Module {mi + 1}: {m.title}</h3>
                 {m.labs.map((l) => (

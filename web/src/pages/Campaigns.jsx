@@ -143,9 +143,9 @@ function Results({ data }) {
     <div className="panel" style={{ marginTop: 16 }}>
       <div className="panel-h"><h2 className="h2">Sequences</h2></div>
       {!data.sequences.length ? <div className="empty compact"><p>No sequences yet. Create one from the Sequences tab.</p></div> :
-        <table className="t"><thead><tr><th>Sequence</th><th>Status</th><th>In progress</th><th>Sent</th><th>Opened</th><th>Clicked</th><th>Sign-ups</th></tr></thead><tbody>
+        <div className="table-wrap"><table className="t"><thead><tr><th>Sequence</th><th>Status</th><th>In progress</th><th>Sent</th><th>Opened</th><th>Clicked</th><th>Sign-ups</th></tr></thead><tbody>
           {data.sequences.map((q) => <tr key={q.id} className="clickable" onClick={() => nav(`/app/campaigns/sequences/${q.id}`)}><td><b>{q.name}</b></td><td><SeqStatus s={q.status} /></td><td>{n(q.enrollments.active)}</td><td>{n(q.stats.sent)}</td>
-            <td>{q.stats.sent ? pct((q.stats.opened / q.stats.sent) * 100) : '—'}</td><td>{q.stats.sent ? pct((q.stats.clicked / q.stats.sent) * 100) : '—'}</td><td>{n(q.conversions)}</td></tr>)}</tbody></table>}
+            <td>{q.stats.sent ? pct((q.stats.opened / q.stats.sent) * 100) : '—'}</td><td>{q.stats.sent ? pct((q.stats.clicked / q.stats.sent) * 100) : '—'}</td><td>{n(q.conversions)}</td></tr>)}</tbody></table></div>}
     </div>
     <div className="panel" style={{ marginTop: 16 }}><div className="panel-h"><h2 className="h2">Recent activity</h2></div>
       {!data.recent.length ? <div className="empty compact"><p>Activity appears here when people sign up, click, reply or unsubscribe.</p></div> :
@@ -290,12 +290,18 @@ function Contacts({ products, canEdit }) {
     {!products.length && <div className="callout small">Add a product first — every contact joins a product's list with a reason you may email them.</div>}
     <div className="panel">
       {data && !data.contacts.length ? <div className="empty"><h3>No contacts {q || productId ? 'match' : 'yet'}</h3><p>Import a CSV, embed the sign-up form, or let your apps send sign-up events.</p></div> :
-        <table className="t"><thead><tr><th>Contact</th><th>Products</th><th>Tags</th><th>Last activity</th></tr></thead><tbody>
-          {(data?.contacts || []).map((c) => <tr key={c.id} className="clickable" onClick={() => setOpen(c.id)}>
-            <td><b>{[c.firstName, c.lastName].filter(Boolean).join(' ') || c.email}</b><div className="small muted">{c.email}{c.company ? ` · ${c.company}` : ''}</div></td>
-            <td>{c.suppressed ? <span className="badge error">Do not email · {c.suppressed.reason}</span> : c.memberships.map((m) => <span key={m.productId} className={`badge plain mem ${m.status}`} title={`${BASIS[m.consentBasis]?.label}${m.status !== 'subscribed' ? ` · ${m.status}` : ''}`}>{m.productName} · {STAGE_LABEL[m.stage]}{m.status === 'unsubscribed' ? ' · unsubscribed' : m.status === 'pending' ? ' · unconfirmed' : ''}</span>)}</td>
-            <td>{c.tags.slice(0, 4).map((t) => <span key={t} className="tag">{t}</span>)}</td>
-            <td className="small muted">{ago(c.lastActivityAt || c.updatedAt)}</td></tr>)}</tbody></table>}
+        <div className="table-wrap"><table className="t"><thead><tr><th>Contact</th><th>Products</th><th>Tags</th><th>Last activity</th></tr></thead><tbody>
+          {(data?.contacts || []).map((c) => {
+            const fullName = [c.firstName, c.lastName].filter(Boolean).join(' ');
+            const subLine = fullName ? [c.email, c.company].filter(Boolean).join(' · ') : (c.company || '');
+            return (
+              <tr key={c.id} className="clickable" onClick={() => setOpen(c.id)}>
+                <td><b>{fullName || c.email}</b>{subLine && <div className="small muted">{subLine}</div>}</td>
+                <td>{c.suppressed ? <span className="badge error">Do not email · {c.suppressed.reason}</span> : c.memberships.map((m) => <span key={m.productId} className={`badge plain mem ${m.status}`} title={`${BASIS[m.consentBasis]?.label}${m.status !== 'subscribed' ? ` · ${m.status}` : ''}`}>{m.productName} · {STAGE_LABEL[m.stage]}{m.status === 'unsubscribed' ? ' · unsubscribed' : m.status === 'pending' ? ' · unconfirmed' : ''}</span>)}</td>
+                <td>{c.tags.slice(0, 4).map((t) => <span key={t} className="tag">{t}</span>)}</td>
+                <td className="small muted">{ago(c.lastActivityAt || c.updatedAt)}</td></tr>
+            );
+          })}</tbody></table></div>}
       {data && data.total > data.contacts.length && <p className="small muted" style={{ padding: '10px 14px' }}>Showing {data.contacts.length} of {n(data.total)} — search or filter to narrow down.</p>}
     </div>
     {modal === 'import' && <ImportContacts products={products} onClose={() => setModal(null)} onDone={() => { setModal(null); reload(); }} />}

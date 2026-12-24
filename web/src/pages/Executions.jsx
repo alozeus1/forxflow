@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { useNavigate, useParams, useSearchParams, Link } from 'react-router-dom';
 import { RotateCcw, Square, ChevronLeft, RefreshCw } from 'lucide-react';
-import { api, useApp, useLoad, StatusBadge, ago, dur, Json, useToast, AppIcon } from '../lib.jsx';
+import { api, useApp, useLoad, StatusBadge, MODE_LABEL, humanizeError, ago, dur, Json, useToast, AppIcon } from '../lib.jsx';
+
+const STATUS_FILTER_LABEL = { '': 'All', success: 'Succeeded', error: 'Failed', running: 'Running', waiting: 'Waiting', queued: 'Queued', canceled: 'Canceled' };
 
 export function Executions() {
   const { ws } = useApp();
@@ -16,19 +18,25 @@ export function Executions() {
     <div className="page">
       <div className="page-head"><div><h1>Executions</h1><p>Every run in {ws.name}. Open one to see each step's input and output, or retry it.</p></div><button className="btn" onClick={reload}><RefreshCw size={15} /> Refresh</button></div>
       <div className="row wrap" style={{ marginBottom: 14 }}>
-        {['', 'success', 'error', 'running', 'waiting', 'queued', 'canceled'].map((s) => <button key={s} className={`chip ${status === s ? 'on' : ''}`} aria-pressed={status === s} onClick={() => setF('status', s)}>{s ? s[0].toUpperCase() + s.slice(1) : 'All'}</button>)}
+        {['', 'success', 'error', 'running', 'waiting', 'queued', 'canceled'].map((s) => <button key={s} className={`chip ${status === s ? 'on' : ''}`} aria-pressed={status === s} onClick={() => setF('status', s)}>{STATUS_FILTER_LABEL[s]}</button>)}
         {workflowId && <button className="chip on" onClick={() => setF('workflowId', '')}>One workflow ×</button>}
       </div>
       <div className="panel">
-        {data && !data.executions.length ? <div className="empty"><h3>No executions{status ? ` with status "${status}"` : ''}</h3><p>Runs appear here as soon as a workflow is triggered.</p></div> : (
-          <table className="t"><thead><tr><th>Status</th><th>Workflow</th><th>Started by</th><th>Duration</th><th>When</th></tr></thead>
-            <tbody>{(data?.executions || []).map((e) => (
-              <tr key={e.id} className="click" onClick={() => nav(`/app/executions/${e.id}`)}>
-                <td><StatusBadge s={e.status} /></td>
-                <td><b>{e.workflowName || 'Deleted workflow'}</b>{e.error && <div className="small err-text" style={{ maxWidth: 520, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{e.error.nodeName ? `${e.error.nodeName}: ` : ''}{e.error.message}</div>}</td>
-                <td className="small">{({ manual: 'Editor', webhook: 'Webhook', schedule: 'Schedule', poll: 'App event', api: 'REST API', mcp: 'AI agent (MCP)', retry: 'Retry', error: 'Error handler', subworkflow: 'Another workflow', test: 'Test event' })[e.mode] || e.mode}</td>
-                <td className="small muted">{dur(e.durationMs)}</td><td className="small muted" title={new Date(e.createdAt).toLocaleString()}>{ago(e.createdAt)}</td>
-              </tr>))}</tbody></table>)}
+        {data && !data.executions.length ? <div className="empty"><h3>No executions{status ? ` with status "${STATUS_FILTER_LABEL[status] || status}"` : ''}</h3><p>Runs appear here as soon as a workflow is triggered.</p></div> : (
+          <div className="table-wrap">
+            <table className="t"><thead><tr><th>Status</th><th>Workflow</th><th>Started by</th><th>Duration</th><th>When</th></tr></thead>
+              <tbody>{(data?.executions || []).map((e) => {
+                const err = e.error ? humanizeError(e.error.message) : null;
+                return (
+                  <tr key={e.id} className="click" onClick={() => nav(`/app/executions/${e.id}`)}>
+                    <td><StatusBadge s={e.status} /></td>
+                    <td><b>{e.workflowName || 'Deleted workflow'}</b>{err && <div className="small err-text" title={err.raw} style={{ maxWidth: 520, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{e.error.nodeName ? `${e.error.nodeName}: ` : ''}{err.summary}</div>}</td>
+                    <td className="small">{MODE_LABEL[e.mode] || e.mode}</td>
+                    <td className="small muted">{dur(e.durationMs)}</td><td className="small muted" title={new Date(e.createdAt).toLocaleString()}>{ago(e.createdAt)}</td>
+                  </tr>
+                );
+              })}</tbody></table>
+          </div>)}
       </div>
       <div className="row" style={{ marginTop: 12 }}>
         <button className="btn sm" disabled={!offset} onClick={() => setOffset(Math.max(0, offset - 50))}>Newer</button>
@@ -62,16 +70,27 @@ export function ExecutionDetail() {
         <div>
           <Link to="/app/executions" className="small row" style={{ gap: 4, marginBottom: 6 }}><ChevronLeft size={14} /> Executions</Link>
           <h1 className="row" style={{ gap: 12 }}>{ex.workflowName || 'Workflow'} <StatusBadge s={ex.status} /></h1>
-          <p>Started {new Date(ex.createdAt).toLocaleString()} · {dur(ex.durationMs)} · {ex.mode}{ex.workflowVersion ? ` · workflow v${ex.workflowVersion}` : ''}{ex.retryOf && <> · retry of <Link to={`/app/executions/${ex.retryOf}`}>earlier run</Link></>}</p>
+          <p>Started {new Date(ex.createdAt).toLocaleString()} · {dur(ex.durationMs)} · {MODE_LABEL[ex.mode] || ex.mode}{ex.workflowVersion ? ` · workflow v${ex.workflowVersion}` : ''}{ex.retryOf && <> · retry of <Link to={`/app/executions/${ex.retryOf}`}>earlier run</Link></>}</p>
         </div>
-        <div className="row">
+        <div className="row wrap">
           <Link className="btn" to={`/app/workflows/${ex.workflowId}`}>Open workflow</Link>
           {canOperate && ['running', 'queued', 'waiting'].includes(ex.status) && <button className="btn danger" onClick={async () => { await api.post(`/executions/${id}/cancel`); reload(); }}><Square size={14} /> Cancel</button>}
           {canOperate && ['error', 'canceled'].includes(ex.status) && <button className="btn primary" onClick={() => retry(false)} title="Re-uses the saved output of steps that already succeeded"><RotateCcw size={15} /> Retry from failed step</button>}
           {canOperate && ['error', 'canceled', 'success'].includes(ex.status) && <button className="btn" onClick={() => retry(true)}>Run again from start</button>}
         </div>
       </div>
-      {ex.error && <div className="panel" style={{ borderColor: '#f3b8b0', background: 'var(--bad-wash)', marginBottom: 18 }}><div className="panel-b"><b className="err-text">{ex.error.nodeName ? `Step "${ex.error.nodeName}" failed` : 'Run failed'}</b><p style={{ marginTop: 4, wordBreak: 'break-word' }}>{ex.error.message}</p></div></div>}
+      {ex.error && (() => {
+        const he = humanizeError(ex.error.message);
+        return (
+          <div className="panel" style={{ borderColor: '#f3b8b0', background: 'var(--bad-wash)', marginBottom: 18 }}>
+            <div className="panel-b">
+              <b className="err-text">{ex.error.nodeName ? `Step "${ex.error.nodeName}" failed` : 'Run failed'}</b>
+              <p style={{ marginTop: 4, wordBreak: 'break-word' }}>{he.summary}</p>
+              {he.raw !== he.summary && <details className="small muted" style={{ marginTop: 6 }}><summary style={{ cursor: 'pointer' }}>Technical details</summary><code style={{ display: 'block', marginTop: 4 }}>{he.raw}</code></details>}
+            </div>
+          </div>
+        );
+      })()}
       <div style={{ display: 'grid', gridTemplateColumns: '320px 1fr', gap: 18 }}>
         <section className="panel" style={{ alignSelf: 'start' }}>
           <div className="panel-h"><h3>Steps</h3><span className="small muted">{order.length}</span></div>
