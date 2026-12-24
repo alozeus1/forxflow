@@ -337,6 +337,18 @@ test('outage: people wait instead of being dropped, one alert goes out, and ever
   assert.equal(await problem(), undefined);
   assert.equal(posts().filter((c) => /sending email again/.test(c.body.message)).length, 1);
   assert.equal((await admin.get(`/api/v1/campaigns/products/${p.id}`)).data.recent.filter((e) => e.type === 'sending_restored').length, 1);
+
+  // Down again within the hour: no second chat alert, but workflows still get both events.
+  const chat = posts().length;
+  const again = (await C('/sequences', { productId: p.id, name: 'Down again', steps: [{ subject: 'Again', body: 'Hi' }] })).data.sequence;
+  mock.state.resendDown = 503;
+  await admin.post(`/api/v1/campaigns/sequences/${again.id}/status`, { status: 'active' });
+  for (let i = 0; i < 3; i++) { wait(); await tickCampaigns(); }
+  const events = async (type) => (await admin.get(`/api/v1/campaigns/products/${p.id}`)).data.recent.filter((e) => e.type === type).length;
+  assert.equal(await events('cannot_send'), 2);
+  mock.state.resendDown = 0; wait(); await tickCampaigns();
+  assert.equal(await events('sending_restored'), 2);
+  assert.equal(posts().length, chat, 'at most one alert an hour');
 });
 
 test('outage: one refused recipient does not stop the others, and a missing sender is reported', async () => {

@@ -72,11 +72,13 @@ export async function markFailing(product, error) {
     ON CONFLICT(product_id) DO UPDATE SET failing_since = excluded.failing_since, error = excluded.error, fails = excluded.fails, last_fail_at = excluded.last_fail_at, next_try_at = excluded.next_try_at`)
     .run(product.id, continuing ? prev.failing_since : t, text, fails, t, t + (RETRY_AFTER[fails - 1] || RETRY_MAX));
   log.warn('campaign product not sending', { productId: product.id, error: text, fails });
-  if (fails < ALERT_AFTER_FAILS || prev?.alerted_at || t - (prev?.last_alert_at || 0) < REALERT_GAP) return;
+  if (fails < ALERT_AFTER_FAILS) return;
   if (!prev.event_at) {
     db().prepare('UPDATE cmp_send_health SET event_at = ? WHERE product_id = ?').run(t, product.id);
     addEvent({ workspaceId: product.workspace_id, productId: product.id, type: 'cannot_send', data: { error: text, waiting: waitingFor(product.id) } });
   }
+  // The hourly limit is only for chat messages. Workflows always hear about every outage and recovery.
+  if (prev.alerted_at || t - (prev.last_alert_at || 0) < REALERT_GAP) return;
   try {
     const waiting = waitingFor(product.id);
     const sent = await postAlert(product, `:warning: **${oneLine(product.name, 80)} cannot send email**\nReason: \`${text}\`\n${waiting} ${waiting === 1 ? 'person is' : 'people are'} waiting. Nobody has been dropped, and ForxFlow keeps trying.\n${publicBase()}/app/campaigns/products/${product.id}`);
