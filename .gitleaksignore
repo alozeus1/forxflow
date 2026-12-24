@@ -1,0 +1,4 @@
+# Findings reviewed by hand. Each line silences one exact finding (commit:file:rule:line), nothing else.
+# Both are a made-up password for a made-up test user in tests/api.test.js. It has never been used anywhere.
+702f08f0fcbc72d194df627e0853f7de770066cd:tests/api.test.js:generic-api-key:39
+702f08f0fcbc72d194df627e0853f7de770066cd:tests/api.test.js:generic-api-key:44
